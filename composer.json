@@ -53,7 +53,7 @@
     "require": {
         "php": "^8.4",
         "ext-json": "*",
-        "ext-swoole": "^6.3.0RC2",
+        "ext-swoole": "^6.3.0",
         "guzzlehttp/psr7": "^3.6",
         "hypervel/guzzle-promises": "^3.2",
         "psr/http-client": "^1.0",

@@ -13,7 +13,7 @@ fork.
 
 #### PHP Version and Dependencies
 
-This fork requires PHP 8.4 or newer and Swoole 6.3.0 RC2 or a later 6.x release.
+This fork requires PHP 8.4 or newer and Swoole 6.3.0 or a later 6.x release.
 It requires `hypervel/guzzle-promises`, Hypervel's fork of
 `guzzlehttp/promises`, in place of `guzzlehttp/promises`; also read its
 [upgrade guide](https://github.com/hypervel/guzzle-promises/blob/3.2.0.1/UPGRADING.md).
