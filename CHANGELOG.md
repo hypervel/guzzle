@@ -7,6 +7,21 @@ and the README's [Hypervel Fork](README.md#hypervel-fork) section.
 Please refer to [UPGRADING](UPGRADING.md) guide for upgrading to a major version.
 
 
+## 8.6.2 - 2026-12-01
+
+### Fixed
+
+- Stop libcurl replaying `Expect: 100-continue` requests after a 417 response
+- Ignore `Name` and `Value` attributes when parsing `Set-Cookie` headers
+
+
+## 8.6.1 - 2026-12-01
+
+### Security
+
+- Prevent stream handler proxy credentials from reaching tunneled origins (GHSA-fhrc-5gm6-wm85)
+
+
 ## 8.6.0 - 2026-11-22
 
 ### Changed
