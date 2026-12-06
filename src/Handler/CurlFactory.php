@@ -990,9 +990,7 @@ final class CurlFactory implements CurlFactoryInterface
             $this->poolMayHoldTunnels = true;
         }
 
-        // Remove all callback functions as they can hold onto references and
-        // are not cleaned up by curl_reset. Using curl_setopt_array does not
-        // work for some reason, so removing each one individually.
+        // curl_reset() can retain callbacks and the request data they capture.
         $this->clearEasyHandleCallbacks($resource);
         \curl_reset($resource);
         $this->handles[] = $resource;
