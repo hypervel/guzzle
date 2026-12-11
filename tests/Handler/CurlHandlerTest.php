@@ -715,7 +715,7 @@ class CurlHandlerTest extends TestCase
     /**
      * @dataProvider thrownCancellationProvider
      */
-    public function testCancellationsThrownIntoTheTransferRejectWithThem(callable $createTransfer): void
+    public function testCancellationsThrownIntoTheTransferRejectWithThem(callable $createTransfer, bool $leavesRewindPending = false): void
     {
         Server::flush();
         Server::enqueue([new Response(200, [], 'body')]);
@@ -736,7 +736,8 @@ class CurlHandlerTest extends TestCase
             self::assertSame([$e], $reported);
         }
 
-        self::assertCount(1, self::readIdleHandles(self::readFactory($handler)));
+        $expectedIdleHandles = $leavesRewindPending && !CurlVersion::supportsHandleReuseAfterPendingRewind() ? 0 : 1;
+        self::assertCount($expectedIdleHandles, self::readIdleHandles(self::readFactory($handler)));
     }
 
     public static function thrownCancellationProvider(): iterable
@@ -750,7 +751,7 @@ class CurlHandlerTest extends TestCase
         }];
         yield 'file body' => [static function (): array {
             return [new Request('PUT', Server::$url, [], Psr7\Utils::streamFor(CancelingStreamWrapper::open())), []];
-        }];
+        }, true];
         yield 'on_headers' => [static function () use ($throw): array {
             return [new Request('GET', Server::$url), ['on_headers' => $throw]];
         }];
