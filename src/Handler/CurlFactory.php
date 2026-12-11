@@ -1313,13 +1313,33 @@ final class CurlFactory implements CurlFactoryInterface
         }
     }
 
+    /**
+     * Reads redacted cURL handler statistics for an active or completed
+     * transfer, including appconnect_time.
+     *
+     * Hypervel's streaming handler reports stats before the transfer finishes,
+     * so exposing this keeps URL credential redaction in one place.
+     *
+     * @internal
+     *
+     * @return array<string, mixed>
+     */
+    public static function handlerStats(
+        #[\SensitiveParameter]
+        EasyHandle $easy
+    ): array {
+        $curlStats = \curl_getinfo($easy->handle);
+        $curlStats['appconnect_time'] = \curl_getinfo($easy->handle, \CURLINFO_APPCONNECT_TIME);
+
+        return self::redactHandlerStats($curlStats);
+    }
+
     private static function createStats(
         #[\SensitiveParameter]
         EasyHandle $easy,
         ?CanceledException $cancellation = null
     ): TransferStats {
-        $curlStats = \curl_getinfo($easy->handle);
-        $curlStats['appconnect_time'] = \curl_getinfo($easy->handle, \CURLINFO_APPCONNECT_TIME);
+        $curlStats = self::handlerStats($easy);
 
         if ($easy->createResponseException) {
             $curlStats = [
@@ -1329,13 +1349,15 @@ final class CurlFactory implements CurlFactoryInterface
         }
 
         $handlerErrorData = $cancellation ?? $easy->responseHeaderException ?? $easy->responseBodySizeException ?? $easy->errno;
+        /** @var float $transferTime */
+        $transferTime = $curlStats['total_time'];
 
         return new TransferStats(
             $easy->request,
             $easy->response,
-            $curlStats['total_time'],
+            $transferTime,
             $handlerErrorData,
-            self::redactHandlerStats($curlStats)
+            $curlStats
         );
     }
 
