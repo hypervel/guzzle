@@ -502,6 +502,41 @@ $client->request('GET', '/delay/5', ['connect_timeout' => 3.14]);
 See [Timeout phases](#timeout-phases) for a summary of the timeout options
 across the built-in handlers.
 
+## crypto_groups
+
+Summary
+The TLS key exchange groups a request may negotiate, in order of preference.
+
+Types
+- non-empty array
+
+Default
+None. The TLS library offers its default groups.
+
+Constant
+`GuzzleHttp\RequestOptions::CRYPTO_GROUPS`
+
+```php
+// Require hybrid post-quantum key exchange.
+$client->request('GET', 'https://example.com', [
+    'crypto_groups' => ['X25519MLKEM768'],
+]);
+```
+
+> [!NOTE]
+> Only the listed groups are offered to the origin server, and the request fails
+> before it is sent when the server accepts none of them. Setting this option
+> raises the minimum TLS version to TLS 1.3 but does not require HTTPS; set
+> [`protocols`](#protocols) to `['https']` for that. Groups are named as in the
+> IANA TLS Supported Groups registry, without regard to case: `X25519MLKEM768`,
+> `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM512`, `MLKEM768`,
+> `MLKEM1024`, `x25519`, `x448`, `secp256r1`, `secp384r1` and `secp521r1` are
+> accepted. The cURL handler requires PHP 8.2 or higher and cURL 7.73.0 or
+> higher built with OpenSSL 1.1.1 or higher, cURL 8.16.0 or higher for HTTP/3,
+> and OpenSSL 3.5 or higher for the post-quantum groups. The connection to a
+> proxy is never restricted. The stream handler rejects this option for HTTPS
+> requests.
+
 ## crypto_method
 
 Summary
@@ -524,7 +559,8 @@ $client->request('GET', '/foo', ['crypto_method' => STREAM_CRYPTO_METHOD_TLSv1_2
 > [!NOTE]
 > This setting must be set to one of the `STREAM_CRYPTO_METHOD_TLS*_CLIENT`
 > constants. It controls the minimum TLS protocol version. cURL 7.52.0 or higher
-> is required to use TLS 1.3 with the cURL handler.
+> is required to use TLS 1.3 with the cURL handler, and a PHP build with TLS 1.3
+> support to use it with the stream handler.
 
 ## crypto_method_max
 
@@ -553,7 +589,9 @@ $client->request('GET', '/foo', [
 > effective minimum version. For HTTPS requests, the built-in handlers default
 > the minimum to TLS 1.2 or newer unless `crypto_method` is explicitly set.
 > cURL 7.54.0 or higher is required to use maximum TLS-version bounds with the
-> cURL handler.
+> cURL handler. The stream handler allows TLS 1.3 for HTTPS requests sent
+> through a proxy, which PHP limits to TLS 1.2 by default; set this option to
+> `STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT` to keep those requests on TLS 1.2.
 
 ## curl
 
@@ -573,6 +611,11 @@ Except for Guzzle's special `body_as_string` key, the array is keyed by integer
 cURL option constants and values are passed to cURL after Guzzle applies request
 options. Raw cURL options that conflict with Guzzle-managed request handling are
 rejected by the built-in cURL handlers.
+
+Set `body_as_string` to `true` to have the cURL handlers read the whole request
+body into memory and pass it to libcurl as a string instead of streaming it, so
+that libcurl can send it again by itself where a streamed body may fail with
+cURL error 65.
 
 Raw cURL options outside the built-in cURL handlers' allow-list are rejected.
 Allow-listing means Guzzle passes the option through; PHP, libcurl, or the TLS
@@ -642,10 +685,16 @@ libcurl would also replay an upload after a 417 response to an
 replay repeats the same header and draws the same response, so the cURL handlers
 return the 417 response instead. libcurl has discarded its body by then, so the
 response body is empty and its `Content-Length` and `Content-Encoding` headers
-are removed. Before libcurl 8.3.0, a 417 response that arrives while the upload
-is in progress leaves the connection open with the upload unfinished, so the
-next request on that connection can stall. A raw `CURLOPT_HTTPAUTH` option keeps
-libcurl's replays, because answering a challenge needs them.
+are removed. An HTTP/1.x connection is not reused, because the upload on it can
+be unfinished. A raw `CURLOPT_HTTPAUTH` option keeps libcurl's replays, because
+answering a challenge needs them.
+
+Before PHP 8.6, a `CURLOPT_PREREQFUNCTION` callback that throws does not stop
+the request; return `CURL_PREREQFUNC_ABORT` to stop it.
+
+`CURLOPT_SSL_EC_CURVES` does not stop a TLS 1.2 handshake that uses no group;
+prefer the [`crypto_groups`](#crypto_groups) request option, which cannot be
+combined with it.
 
 `CURLOPT_SSL_OPTIONS` requires libcurl 7.83.1 or newer, the first release that
 compares SSL options when deciding whether a connection or a TLS session can be
@@ -759,8 +808,13 @@ Constant
 `GuzzleHttp\RequestOptions::DECODE_CONTENT`
 
 This option can be used to control how content-encoded response bodies are
-handled. By default, `decode_content` is set to true, meaning any gzipped or
-deflated response will be decoded by Guzzle.
+handled. By default, `decode_content` is set to true, meaning a response is
+decoded when the handler supports its content coding. The cURL handlers decode
+every coding the installed libcurl supports and fail the request on any other.
+The stream handler decodes `gzip` and `deflate` and returns a response with any
+other coding as it was received. A decoded response has no `Content-Encoding`
+or `Content-Length` header; the original values are kept in the
+`x-encoded-content-encoding` and `x-encoded-content-length` headers.
 
 When set to `false`, the body of a response is never decoded, meaning the bytes
 pass through the handler unchanged.
@@ -791,7 +845,8 @@ $client->request('GET', '/foo.js', ['decode_content' => 'gzip']);
 > method that is not supported by your system.
 >
 > In order to enable compression, and to ensure that only supported encoding
-> methods will be used, you should let curl send the `Accept-Encoding` header:
+> methods will be used, you should let curl send the `Accept-Encoding` header
+> when using the cURL handlers:
 >
 > ```php
 > // Delegate choosing compression method to curl
@@ -1258,8 +1313,9 @@ Constant
 The callable accepts a `Psr\Http\Message\ResponseInterface` object and the
 corresponding `Psr\Http\Message\RequestInterface` object. Built-in handlers do
 not invoke it for interim informational responses such as `100 Continue` or `103
-Early Hints`. If an exception is thrown by the callable, then the promise
-associated with the response will be rejected with a
+Early Hints`, or for the `101` that answers libcurl's own upgrade of an HTTP/2
+request over `http://`. If an exception is thrown by the callable, then the
+promise associated with the response will be rejected with a
 `GuzzleHttp\Exception\ResponseException` that wraps the exception that was
 thrown.
 
@@ -1417,9 +1473,10 @@ that identified the request as a fourth argument.
 > mock handler ignores it. When writing HTTP handlers that support trailer
 > fields, invoke the `on_trailers` callable exactly once per successful
 > transfer, after the response body has completed, and never for failed
-> transfers. Malformed trailer field lines are discarded before parsing. Trailer
-> fields are reported separately from response headers and are never merged into
-> the response.
+> transfers. Malformed trailer field lines are discarded before parsing, except
+> that a line beginning with `HTTP/` in any letter case fails the transfer.
+> Trailer fields are reported separately from response headers and are never
+> merged into the response.
 
 ## progress
 
@@ -1450,7 +1507,10 @@ and reject the promise with the same response-aware classification while
 wrapping the thrown exception. If a built-in handler receives a progress byte
 count that cannot be represented as a PHP integer, the transfer is rejected
 before the callback is invoked. The built-in stream handler treats progress
-callbacks as notifications only and ignores return values.
+callbacks as notifications only and ignores return values. When a server sends
+two or more interim responses, the handler reports the expected download total
+of the second interim response, normally zero, and counts the header bytes of
+the responses after the second one as downloaded.
 
 ```php
 // Send a GET request to /get?foo=bar
@@ -1626,6 +1686,11 @@ that decision:
 | Proxy credentials in the proxy URL | yes | yes (Basic only) |
 | Proxy resolution from environment variables | yes | yes |
 
+The TLS request options (`verify`, `cert`, `cert_type`, `ssl_key`,
+`ssl_key_type`, `crypto_groups`, `crypto_method` and `crypto_method_max`)
+configure the connection to the origin server, also when it is tunneled through
+a proxy, and not the connection to an HTTPS proxy.
+
 The stream handler forwards requests through PHP's HTTP stream wrapper, which
 sends "http" requests to the proxy and establishes a CONNECT tunnel through it
 for "https" requests. It rejects any proxy URL whose scheme it cannot execute,
@@ -1634,7 +1699,10 @@ throwing an `InvalidArgumentException` before the request is sent. That covers
 anything other than `http://` or a raw PHP transport such as `tcp://`, `ssl://`,
 or `tls://`. An "https" request through an SSL/TLS-family transport fails,
 because PHP cannot start a second TLS session inside the one open to the proxy.
-A recognized SSL/TLS-family transport that this PHP build's
+For an "http" request through such a transport those TLS request options are
+used for the connection to the proxy instead, because PHP has one TLS
+configuration for a request, and the proxy's certificate is checked against the
+request's host name. A recognized SSL/TLS-family transport that this PHP build's
 `stream_get_transports()` does not provide (for example `tls://` on a build
 without OpenSSL) is build-specific, so it throws a `RequestException` instead of
 the `InvalidArgumentException` used for a scheme invalid on every build. The
@@ -1642,6 +1710,15 @@ stream handler now resolves proxies from the environment too (see below); the
 scheme rejections above apply identically to an environment-resolved proxy. A
 proxy given without an explicit port defaults to port 1080, libcurl's default
 HTTP proxy port.
+
+> [!WARNING]
+> The stream handler sends a proxied "http" request with an origin-form request
+> target (`GET /path HTTP/1.1`), which some proxies, such as Squid, reject with
+> `400 Bad Request`. Setting the `http.request_fulluri`
+> [`stream_context`](#stream_context) option to `true` sends the absolute form
+> (`GET http://example.com/path HTTP/1.1`), as the cURL handlers do. Set it only
+> on "http" requests that go through a proxy, because PHP applies it to every
+> request, including one sent directly to an origin.
 
 HTTPS proxies (an `https://` proxy URL, where the connection to the proxy itself
 is encrypted) require libcurl 7.54.0 or newer built with HTTPS-proxy support.
@@ -2149,10 +2226,26 @@ EOF.
 Digest authentication buffers intermediate challenge bodies away from a
 configured sink. A terminal 401 response, such as authentication failure or no
 usable Digest challenge, is the final response and its body is restored into the
-configured sink. Non-challenge response bodies, including redirect-hop bodies,
-follow normal sink behavior; with resource or stream sinks, redirect-hop bodies
-may be written before the final response body for Digest and non-Digest requests
-alike.
+configured sink.
+
+Every other response body is written to the sink, including the body of a
+redirect that is followed and of a response that is retried. A resource or
+stream sink is not emptied between responses: a seekable sink is rewound, so a
+shorter final body is followed by the tail of a longer earlier one. Pass a
+string path to avoid this, or empty the sink before each redirect is followed:
+
+```php
+$resource = \GuzzleHttp\Psr7\Utils::tryFopen('/path/to/file', 'w');
+$client->request('GET', '/redirect/1', [
+    'sink' => $resource,
+    'allow_redirects' => [
+        'on_redirect' => static function () use ($resource): void {
+            \ftruncate($resource, 0);
+            \rewind($resource);
+        },
+    ],
+]);
+```
 
 If `sink` is a string path, Guzzle opens the file and owns that stream.
 
@@ -2427,7 +2520,7 @@ deadline is this `timeout` option; the idle timeout is
 | Phase | cURL handlers | Stream handler |
 | --- | --- | --- |
 | Connecting | Bounded by [`connect_timeout`](#connect_timeout) and the deadline; times out with `ConnectTimeoutException` | Bounded by the idle timeout and the deadline; times out with `ConnectTimeoutException` |
-| Receiving headers | Bounded by the deadline; aborted mid-headers with `NetworkTimeoutException` | Packet gaps are bounded by the idle timeout and the remaining deadline; a header block completing past the deadline is rejected with `ResponseTimeoutException` |
+| Receiving headers | Bounded by the deadline; aborted mid-headers with `NetworkTimeoutException` | Packet gaps are bounded by the idle timeout, and by `timeout` when that is lower; a request left unanswered fails with `NetworkException`, or with `NetworkTimeoutException` once the deadline has passed, and a header block completing past the deadline is rejected with `ResponseTimeoutException` |
 | Body, buffered (default) | Bounded by the deadline; aborted with `ResponseTimeoutException` | Bounded by the deadline and, on each read, the idle timeout; aborted with `ResponseTimeoutException` |
 | Body, `stream` enabled | The body is downloaded up-front regardless, so the deadline applies as above | Not bounded by the deadline; each read is bounded by the idle timeout, and a timed-out read throws a retryable `GuzzleHttp\Psr7\Exception\TimeoutException` |
 
