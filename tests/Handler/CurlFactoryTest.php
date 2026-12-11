@@ -34,6 +34,7 @@ use Psr\Http\Client\RequestExceptionInterface;
 use Psr\Http\Message\MessageInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Swoole\Coroutine\CanceledException;
 
 /**
  * @covers \GuzzleHttp\Handler\CurlFactory
@@ -9119,6 +9120,31 @@ class CurlFactoryTest extends TestCase
             $easy,
             $factory
         )->wait();
+    }
+
+    public function testDoesNotAttachEarlierResponseWhenRestartedRequestIsCanceled(): void
+    {
+        $factory = new CurlFactory(1);
+        $stats = null;
+        $easy = $factory->create(new Psr7\Request('GET', Server::$url), [
+            'on_stats' => static function (TransferStats $transferStats) use (&$stats): void {
+                $stats = $transferStats;
+            },
+        ]);
+
+        self::receiveCurlHeaders($easy, [
+            "HTTP/1.1 401 Unauthorized\r\n",
+            "WWW-Authenticate: Negotiate\r\n",
+            "\r\n",
+        ]);
+        $easy->handle = self::createRedirectedHandle();
+
+        $cancellation = new CanceledException();
+        CurlFactory::finishCanceled($easy, $factory, $cancellation);
+
+        self::assertInstanceOf(TransferStats::class, $stats);
+        self::assertFalse($stats->hasResponse());
+        self::assertSame($cancellation, $stats->getHandlerErrorData());
     }
 
     /**

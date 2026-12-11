@@ -1296,6 +1296,12 @@ final class CurlFactory implements CurlFactoryInterface
         CurlFactoryInterface $factory,
         CanceledException $cancellation
     ): void {
+        // A cancellation during an attempt libcurl restarted after this
+        // response leaves no response for the transfer, as finish() reports.
+        if ($easy->responseAttempt !== null && $easy->responseAttempt !== \curl_getinfo($easy->handle, \CURLINFO_REDIRECT_TIME)) {
+            $easy->response = null;
+        }
+
         /** @var (callable(TransferStats): mixed)|null $onStats */
         $onStats = $easy->options['on_stats'] ?? null;
         $stats = $onStats !== null ? self::createStats($easy, $cancellation) : null;
