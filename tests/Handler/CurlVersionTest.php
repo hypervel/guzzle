@@ -15,7 +15,7 @@ use PHPUnit\Framework\TestCase;
 class CurlVersionTest extends TestCase
 {
     /**
-     * @var array{version: string, features: int}|false|null
+     * @var array{version: string, features: int, ssl_version?: string}|false|null
      */
     private $versionInfo;
 
@@ -70,6 +70,82 @@ class CurlVersionTest extends TestCase
             'features' => 0,
         ]);
         self::assertTrue(CurlVersion::supportsTls13());
+    }
+
+    public function testSupportsTlsGroupsUsesRuntimeVersionAndTlsBackend(): void
+    {
+        if (!\defined('CURLOPT_SSL_EC_CURVES')) {
+            self::markTestSkipped('CURLOPT_SSL_EC_CURVES is not available.');
+        }
+
+        self::setVersionInfo([
+            'version' => '7.72.0',
+            'features' => 0,
+            'ssl_version' => 'OpenSSL/1.1.1g',
+        ]);
+        self::assertFalse(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '7.73.0',
+            'features' => 0,
+            'ssl_version' => 'OpenSSL/1.1.1g',
+        ]);
+        self::assertTrue(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.3.0',
+            'features' => 0,
+            'ssl_version' => 'OpenSSL/1.1.0l',
+        ]);
+        self::assertFalse(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.14.1',
+            'features' => 0,
+            'ssl_version' => 'LibreSSL/4.1.0',
+        ]);
+        self::assertFalse(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.14.1',
+            'features' => 0,
+            'ssl_version' => '(OpenSSL/3.5.0) Schannel',
+        ]);
+        self::assertFalse(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.14.1',
+            'features' => 0,
+            'ssl_version' => '(wolfSSL/5.8.0) (GnuTLS/3.8.9) OpenSSL/3.5.0 (Schannel)',
+        ]);
+        self::assertTrue(CurlVersion::supportsTlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.14.1',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsTlsGroups());
+    }
+
+    public function testSupportsHttp3TlsGroupsUsesRuntimeVersion(): void
+    {
+        if (!\defined('CURLOPT_SSL_EC_CURVES')) {
+            self::markTestSkipped('CURLOPT_SSL_EC_CURVES is not available.');
+        }
+
+        self::setVersionInfo([
+            'version' => '8.15.0',
+            'features' => 0,
+            'ssl_version' => 'OpenSSL/3.5.0',
+        ]);
+        self::assertFalse(CurlVersion::supportsHttp3TlsGroups());
+
+        self::setVersionInfo([
+            'version' => '8.16.0',
+            'features' => 0,
+            'ssl_version' => 'OpenSSL/3.5.0',
+        ]);
+        self::assertTrue(CurlVersion::supportsHttp3TlsGroups());
     }
 
     public function testSupportsMultiplexUsesRuntimeVersion(): void
@@ -131,6 +207,54 @@ class CurlVersionTest extends TestCase
 
         self::setVersionInfo(false);
         self::assertFalse(CurlVersion::supportsHttpVersionReuseMatching());
+    }
+
+    public function testSupportsHandleReuseAfterPendingRewindUsesRegressionWindow(): void
+    {
+        self::setVersionInfo([
+            'version' => '8.13.0',
+            'features' => 0,
+        ]);
+        self::assertTrue(CurlVersion::supportsHandleReuseAfterPendingRewind());
+
+        self::setVersionInfo([
+            'version' => '8.14.0',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsHandleReuseAfterPendingRewind());
+
+        self::setVersionInfo([
+            'version' => '8.15.0',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsHandleReuseAfterPendingRewind());
+
+        self::setVersionInfo([
+            'version' => '8.16.0',
+            'features' => 0,
+        ]);
+        self::assertTrue(CurlVersion::supportsHandleReuseAfterPendingRewind());
+
+        self::setVersionInfo(false);
+        self::assertFalse(CurlVersion::supportsHandleReuseAfterPendingRewind());
+    }
+
+    public function testSupportsConnectionReuseAfterSuccessBeforeRequestBodyUsesSafeVersion(): void
+    {
+        self::setVersionInfo([
+            'version' => '8.17.0',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsConnectionReuseAfterSuccessBeforeRequestBody());
+
+        self::setVersionInfo([
+            'version' => '8.18.0',
+            'features' => 0,
+        ]);
+        self::assertTrue(CurlVersion::supportsConnectionReuseAfterSuccessBeforeRequestBody());
+
+        self::setVersionInfo(false);
+        self::assertFalse(CurlVersion::supportsConnectionReuseAfterSuccessBeforeRequestBody());
     }
 
     public function testSupportsRequiredHttp2MultiplexUsesRuntimeVersion(): void
@@ -567,7 +691,7 @@ class CurlVersionTest extends TestCase
     }
 
     /**
-     * @return array{version: string, features: int}|false|null
+     * @return array{version: string, features: int, ssl_version?: string}|false|null
      */
     private static function getVersionInfo()
     {
@@ -580,7 +704,7 @@ class CurlVersionTest extends TestCase
     }
 
     /**
-     * @param array{version: string, features: int}|false|null $versionInfo
+     * @param array{version: string, features: int, ssl_version?: string}|false|null $versionInfo
      */
     private static function setVersionInfo($versionInfo): void
     {

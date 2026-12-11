@@ -76,6 +76,47 @@ class EasyHandleTest extends TestCase
         self::assertSame(101, $easy->response->getStatusCode());
     }
 
+    public function testCreateResponseIgnores101OfCleartextHttp2Upgrade(): void
+    {
+        foreach (['Upgrade: h2c', 'upgrade: H2C'] as $upgrade) {
+            $easy = self::createEasyHandle();
+            $easy->requestsHttp2Upgrade = true;
+            $easy->sink = Psr7\Utils::streamFor('');
+            $easy->headers = ['HTTP/1.1 101 Switching Protocols', 'Connection: Upgrade', $upgrade];
+
+            $easy->createResponse();
+
+            self::assertNull($easy->response, 'the response only follows the 101 of the upgrade that libcurl requests');
+        }
+    }
+
+    public function testCreateResponsePreserves101OfOtherUpgradeForCleartextHttp2Request(): void
+    {
+        foreach ([['Connection: Upgrade', 'Upgrade: websocket'], []] as $fields) {
+            $easy = self::createEasyHandle();
+            $easy->requestsHttp2Upgrade = true;
+            $easy->sink = Psr7\Utils::streamFor('');
+            $easy->headers = \array_merge(['HTTP/1.1 101 Switching Protocols'], $fields);
+
+            $easy->createResponse();
+
+            self::assertNotNull($easy->response, 'a 101 that does not switch to h2c is terminal');
+            self::assertSame(101, $easy->response->getStatusCode());
+        }
+    }
+
+    public function testCreateResponsePreserves101OfH2cUpgradeThatLibcurlDidNotRequest(): void
+    {
+        $easy = self::createEasyHandle();
+        $easy->sink = Psr7\Utils::streamFor('');
+        $easy->headers = ['HTTP/1.1 101 Switching Protocols', 'Connection: Upgrade', 'Upgrade: h2c'];
+
+        $easy->createResponse();
+
+        self::assertNotNull($easy->response, 'libcurl requests no upgrade for this handle, so the 101 is terminal');
+        self::assertSame(101, $easy->response->getStatusCode());
+    }
+
     public function testInvalidResponseFramingSkipsDecodedHeaderRewrites(): void
     {
         $easy = self::createEasyHandle();
@@ -140,7 +181,7 @@ class EasyHandleTest extends TestCase
         self::assertSame('chunked', $easy->response->getHeaderLine('Transfer-Encoding'));
     }
 
-    public function testDecodedContentLengthIsOmittedWhenSinkSizeOverflows(): void
+    public function testDecodedContentLengthIsOmittedWhenSinkHasContent(): void
     {
         $easy = self::createEasyHandle();
         $easy->headers = [
@@ -149,11 +190,7 @@ class EasyHandleTest extends TestCase
             'Content-Length: 3',
         ];
         $easy->options = ['decode_content' => true];
-        $easy->sink = Psr7\FnStream::decorate(Psr7\Utils::streamFor('abc'), [
-            'getSize' => static function (): int {
-                throw new \OverflowException('too large');
-            },
-        ]);
+        $easy->sink = Psr7\Utils::streamFor('previous');
 
         $easy->createResponse();
 
@@ -179,7 +216,7 @@ class EasyHandleTest extends TestCase
         $easy->createResponse();
 
         self::assertNotNull($easy->response);
-        self::assertSame('7', $easy->response->getHeaderLine('Content-Length'));
+        self::assertFalse($easy->response->hasHeader('Content-Length'));
         self::assertSame(['3', '3'], $easy->response->getHeader('x-encoded-content-length'));
     }
 

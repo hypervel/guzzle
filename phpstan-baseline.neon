@@ -49,6 +49,24 @@ parameters:
 			path: src/Handler/CurlFactory.php
 
 		-
+			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80117 is always false\.$#'
+			identifier: smaller.alwaysFalse
+			count: 1
+			path: src/Handler/CurlFactory.php
+
+		-
+			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80204 is always false\.$#'
+			identifier: smaller.alwaysFalse
+			count: 1
+			path: src/Handler/CurlFactory.php
+
+		-
+			message: '#^Comparison operation "\>\=" between int\<80400, 80599\> and 80200 is always true\.$#'
+			identifier: greaterOrEqual.alwaysTrue
+			count: 1
+			path: src/Handler/CurlFactory.php
+
+		-
 			message: '#^Parameter \#1 \$handle of function curl_close expects CurlHandle, resource given\.$#'
 			identifier: argument.type
 			count: 2
@@ -63,7 +81,7 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$handle of function curl_getinfo expects CurlHandle, CurlHandle\|resource given\.$#'
 			identifier: argument.type
-			count: 2
+			count: 10
 			path: src/Handler/CurlFactory.php
 
 		-
@@ -75,13 +93,19 @@ parameters:
 		-
 			message: '#^Parameter \#1 \$handle of function curl_setopt expects CurlHandle, CurlHandle\|resource given\.$#'
 			identifier: argument.type
-			count: 8
+			count: 9
 			path: src/Handler/CurlFactory.php
 
 		-
 			message: '#^Result of && is always false\.$#'
 			identifier: booleanAnd.alwaysFalse
-			count: 2
+			count: 4
+			path: src/Handler/CurlFactory.php
+
+		-
+			message: '#^Result of \|\| is always false\.$#'
+			identifier: booleanOr.alwaysFalse
+			count: 1
 			path: src/Handler/CurlFactory.php
 
 		-
@@ -117,6 +141,12 @@ parameters:
 		-
 			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80314 is always false\.$#'
 			identifier: smaller.alwaysFalse
+			count: 1
+			path: src/Handler/CurlMultiHandler.php
+
+		-
+			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80600 is always true\.$#'
+			identifier: smaller.alwaysTrue
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
 

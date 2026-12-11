@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace GuzzleHttp\Tests\Handler;
 
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\InvalidArgumentException;
 use GuzzleHttp\Exception\NetworkException;
 use GuzzleHttp\Exception\RequestException;
@@ -43,6 +44,7 @@ use Swoole\Coroutine\Channel;
 class CurlHandlerTest extends TestCase
 {
     use RunsInCoroutines;
+    use TlsHttpServerFixtureTrait;
 
     protected function getHandler(array $options = []): CurlHandler
     {
@@ -100,6 +102,30 @@ class CurlHandlerTest extends TestCase
         $this->expectException(NetworkException::class);
         $this->expectExceptionMessage('cURL');
         $handler($request, ['timeout' => 0.001, 'connect_timeout' => 0.001])->wait();
+    }
+
+    public function testCryptoGroupsFailTheHandshakeWithoutACommonGroup(): void
+    {
+        if (!CurlVersion::supportsTlsGroups()) {
+            self::markTestSkipped('TLS groups are not supported by this cURL installation.');
+        }
+        $this->skipIfTlsHttpServerIsUnavailable();
+        [$address, $certificate, $process, $pipes] = $this->startTlsHttpServer(null, 'P-256');
+
+        try {
+            $handler = new CurlHandler();
+            $request = new Request('GET', "https://$address/");
+            $options = [RequestOptions::TIMEOUT => 10, RequestOptions::VERIFY => false];
+
+            $response = $handler($request, $options + [RequestOptions::CRYPTO_GROUPS => ['secp384r1', 'secp256r1']])->wait();
+            self::assertSame('ok', (string) $response->getBody());
+
+            $this->expectException(ConnectException::class);
+            $this->expectExceptionMessage('cURL error 35');
+            $handler($request, $options + [RequestOptions::CRYPTO_GROUPS => ['secp384r1']])->wait();
+        } finally {
+            $this->stopTlsHttpServer($process, $pipes, $certificate);
+        }
     }
 
     public function testRedactsUserInfoInErrors(): void
@@ -553,7 +579,7 @@ class CurlHandlerTest extends TestCase
         self::assertInstanceOf(CanceledException::class, $exception);
         self::assertSame([$exception], $reported);
         self::assertLessThan(1, $elapsed);
-        self::assertCount(1, self::readIdleHandles(self::readFactory($handler)));
+        self::assertCount($throwException ? 0 : 1, self::readIdleHandles(self::readFactory($handler)));
     }
 
     public static function cancellationProvider(): iterable
@@ -689,7 +715,7 @@ class CurlHandlerTest extends TestCase
     /**
      * @dataProvider thrownCancellationProvider
      */
-    public function testCancellationsThrownIntoTheTransferRejectWithThem(callable $createTransfer): void
+    public function testCancellationsThrownIntoTheTransferRejectWithThem(callable $createTransfer, bool $leavesRewindPending = false): void
     {
         Server::flush();
         Server::enqueue([new Response(200, [], 'body')]);
@@ -710,7 +736,8 @@ class CurlHandlerTest extends TestCase
             self::assertSame([$e], $reported);
         }
 
-        self::assertCount(1, self::readIdleHandles(self::readFactory($handler)));
+        $expectedIdleHandles = $leavesRewindPending && !CurlVersion::supportsHandleReuseAfterPendingRewind() ? 0 : 1;
+        self::assertCount($expectedIdleHandles, self::readIdleHandles(self::readFactory($handler)));
     }
 
     public static function thrownCancellationProvider(): iterable
@@ -724,7 +751,7 @@ class CurlHandlerTest extends TestCase
         }];
         yield 'file body' => [static function (): array {
             return [new Request('PUT', Server::$url, [], Psr7\Utils::streamFor(CancelingStreamWrapper::open())), []];
-        }];
+        }, true];
         yield 'on_headers' => [static function () use ($throw): array {
             return [new Request('GET', Server::$url), ['on_headers' => $throw]];
         }];

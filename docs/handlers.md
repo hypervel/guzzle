@@ -552,6 +552,7 @@ request options are a subset of request options called "transfer options".
 - [`cert`](request-options.md#cert)
 - [`cert_type`](request-options.md#cert_type)
 - [`connect_timeout`](request-options.md#connect_timeout)
+- [`crypto_groups`](request-options.md#crypto_groups)
 - [`crypto_method`](request-options.md#crypto_method)
 - [`crypto_method_max`](request-options.md#crypto_method_max)
 - [`debug`](request-options.md#debug)
@@ -600,10 +601,11 @@ practical.
 The `on_headers` option is invoked after the final response headers, or a `101
 Switching Protocols` response, have been received and before response body bytes
 are written to the configured `sink`. Built-in handlers do not invoke it for
-other informational `1xx` responses. The callback receives the response object
-and the corresponding request object. If it throws, the request promise is
-rejected with a `GuzzleHttp\Exception\ResponseException` that wraps the thrown
-exception.
+other informational `1xx` responses, or for the `101` that answers libcurl's own
+upgrade of an HTTP/2 request over `http://`. The callback receives the response
+object and the corresponding request object. If it throws, the request promise
+is rejected with a `GuzzleHttp\Exception\ResponseException` that wraps the
+thrown exception.
 
 The `on_stats` option is invoked when the handler has finished sending a
 request, with a `GuzzleHttp\TransferStats` object that describes the response
@@ -639,7 +641,7 @@ promise task queue is drained while that scheduler is running.
 > callbacks, in that coroutine. The scheduler pattern below works when the
 > handler, its promises and the queue stay in one execution context, including
 > code outside Swoole coroutines. See
-> [Coroutine Ownership](https://github.com/hypervel/guzzle-promises/blob/3.2.0.1/docs/promise-api.md#coroutine-ownership)
+> [Coroutine Ownership](https://github.com/hypervel/guzzle-promises/blob/3.2.0.2/docs/promise-api.md#coroutine-ownership)
 > in `hypervel/guzzle-promises`.
 
 After resolving or rejecting a Guzzle promise from an external scheduler,

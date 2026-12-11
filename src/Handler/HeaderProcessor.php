@@ -69,13 +69,41 @@ final class HeaderProcessor
             throw new \RuntimeException('HTTP reason phrase is invalid');
         }
 
+        $lines = [];
+        $folds = [];
+        $foldable = false;
         foreach ($headers as $header) {
-            if (\strpos($header, ':') === false) {
+            if ($header === '' || $header[0] === ' ' || $header[0] === "\t") {
+                if (!$foldable) {
+                    throw new \RuntimeException('HTTP header line is invalid');
+                }
+
+                $continuation = \trim($header, " \t");
+                if ($continuation !== '') {
+                    $folds[\count($lines) - 1][] = $continuation;
+                }
+
+                continue;
+            }
+
+            // A field name is a token directly followed by the colon.
+            if (\preg_match('/^([a-zA-Z0-9\'`#$%&*+.^_|~!-]+):/', $header, $matches) !== 1) {
                 throw new \RuntimeException('HTTP header line is invalid');
             }
+
+            // The transport frames the body without the folded part of these.
+            $name = Psr7\Utils::asciiToLower($matches[1]);
+            $foldable = $name !== 'content-length' && $name !== 'transfer-encoding';
+            $lines[] = $header;
         }
 
-        return [$version, (int) $status, $reason, self::headersFromLines($headers)];
+        // An obsolete line fold is replaced with a single space. Each line is
+        // joined once so that many folds take linear time.
+        foreach ($folds as $index => $continuations) {
+            $lines[$index] = \rtrim($lines[$index], " \t").' '.\implode(' ', $continuations);
+        }
+
+        return [$version, (int) $status, $reason, self::headersFromLines($lines)];
     }
 
     /**
@@ -326,12 +354,21 @@ final class HeaderProcessor
      *
      * @return list<string>
      */
-    private static function getLastHeaderBlock(array $headers): array
-    {
+    private static function getLastHeaderBlock(
+        // Unlike upstream, keep headers out of traces as they can carry credentials
+        #[\SensitiveParameter]
+        array $headers
+    ): array {
         $lastStatusLine = 0;
 
         foreach ($headers as $index => $line) {
-            if (self::isStatusLineCandidate($line)) {
+            if ($index > 0 && self::isStatusLineCandidate($line)) {
+                // Only an interim response or a leading empty line is followed by
+                // another header block.
+                if ($headers[$lastStatusLine] !== '' && \preg_match('/^HTTP\/[0-9]+(?:\.[0-9]+)? (?:100|10[2-9]|1[1-9][0-9])(?: |$)/iD', $headers[$lastStatusLine]) !== 1) {
+                    throw new \RuntimeException('HTTP header line is invalid');
+                }
+
                 $lastStatusLine = $index;
             }
         }

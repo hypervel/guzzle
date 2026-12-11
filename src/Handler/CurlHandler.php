@@ -116,11 +116,26 @@ final class CurlHandler
             \curl_exec($easy->handle);
         } catch (CanceledException $cancellation) {
             // Swoole throws from the wait when the coroutine is canceled with
-            // an exception. Rethrowing it keeps promise-based middleware in the
-            // handler stack, such as retries, from handling it.
+            // an exception, and a raw cURL callback can throw one too, leaving
+            // Guzzle unaware of how the transfer ended. Rethrowing it keeps
+            // promise-based middleware in the handler stack, such as retries,
+            // from handling it.
+            $easy->interrupted = true;
             CurlFactory::finishCanceled($easy, $this->factory, $cancellation);
 
             throw $cancellation;
+        } catch (\Throwable $e) {
+            // Thrown inside curl_exec(), such as by a raw cURL callback, which
+            // nothing wraps.
+            $easy->interrupted = true;
+
+            try {
+                $this->factory->release($easy);
+            } catch (\Throwable $releaseFailure) {
+                // Preserve the original failure.
+            }
+
+            throw $e;
         }
 
         $easy->errno = \curl_errno($easy->handle);
