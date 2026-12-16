@@ -51,6 +51,10 @@ Guzzle client, including clients that SDKs create. This fork adds:
   `Client::removeGlobalMiddleware()` manage named middleware that wraps the
   transfers of every client in the process. See
   [Global Middleware](docs/middleware.md#global-middleware).
+- **Request preparation.** The client and body middleware add missing headers
+  directly. This avoids rebuilding existing headers. Logs may show distinct
+  header names in a different order. Values for the same header keep their
+  order.
 - **More idle cURL handles.** `CurlHandler` keeps up to 256 idle easy handles by
   default instead of 3. Coroutines overlap synchronous requests on one handler,
   and each easy handle has its own connection cache, so with 3 most concurrent
