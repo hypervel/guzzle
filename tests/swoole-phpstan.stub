@@ -23,10 +23,10 @@ namespace Swoole\Coroutine {
          * @param int $family
          * @param int $socktype
          * @param int $protocol
-         * @param string|null $service
+         * @param string $service
          * @param float $timeout
          * @return list<string>|false
          */
-        public static function getaddrinfo($domain, $family = \AF_INET, $socktype = \SOCK_STREAM, $protocol = \STREAM_IPPROTO_TCP, $service = null, $timeout = -1) {}
+        public static function getaddrinfo($domain, $family = \AF_INET, $socktype = \SOCK_STREAM, $protocol = \STREAM_IPPROTO_TCP, $service = '', $timeout = -1) {}
     }
 }

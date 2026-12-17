@@ -149,6 +149,12 @@ namespace GuzzleHttp\Handler {
 
     function gethostbynamel(string $hostname)
     {
-        return $_SERVER['gethostbynamel'][$hostname] ?? \gethostbynamel($hostname);
+        if (isset($_SERVER['gethostbynamel']) && \array_key_exists($hostname, $_SERVER['gethostbynamel'])) {
+            $entry = $_SERVER['gethostbynamel'][$hostname];
+
+            return \is_callable($entry) ? $entry($hostname) : $entry;
+        }
+
+        return \gethostbynamel($hostname);
     }
 }

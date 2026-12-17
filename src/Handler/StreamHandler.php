@@ -1135,9 +1135,18 @@ final class StreamHandler
         $proxy = $matched === 1 ? $match : null;
         // Without sockets only DNS could be asked, which does not know a proxy
         // named in the hosts file.
+        $resolveHost = $proxy[2] ?? $uri->getHost();
         $addresses = $proxy !== null && 'v6' === ($options['force_ip_resolve'] ?? null) && !\function_exists('socket_addrinfo_lookup')
             ? []
-            : self::resolveAddresses($request, $options, $proxy[2] ?? $uri->getHost());
+            : self::resolveAddresses($request, $options, $resolveHost, $timeout, $deadline);
+
+        if ($deadline !== null) {
+            $remaining = $deadline - Clock::now();
+            if ($remaining <= 0) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($resolveHost)), $request);
+            }
+            $timeout = \max(1, (int) ($remaining * 1000));
+        }
 
         if (isset($params['notification'])) {
             $params['notification'] = $cancellation->wrapNotification($params['notification']);
@@ -1537,7 +1546,9 @@ final class StreamHandler
         RequestInterface $request,
         #[\SensitiveParameter]
         array $options,
-        string $host
+        string $host,
+        int $timeout = 0,
+        ?float &$deadline = null
     ): array {
         $hostForIpCheck = \str_starts_with($host, '[') && \str_ends_with($host, ']')
             ? \substr($host, 1, -1)
@@ -1546,65 +1557,88 @@ final class StreamHandler
             return [];
         }
 
+        if ('v4' !== $options['force_ip_resolve'] && 'v6' !== $options['force_ip_resolve']) {
+            return [];
+        }
+
+        if ($timeout > 0) {
+            $deadline = Clock::now() + $timeout / 1000;
+        }
+        $lookupTimeout = $timeout > 0 ? $timeout / 1000 : -1.0;
+
         // Hypervel resolves system-resolver lookups through Swoole inside
-        // coroutines so IPv6 never blocks the worker on socket_addrinfo_lookup()
-        // and canceled lookups report CanceledException instead of
-        // ConnectException.
+        // coroutines so IPv6 never blocks the worker on socket_addrinfo_lookup(),
+        // canceled lookups report CanceledException, and positive timeouts bound
+        // forced resolution.
         if ('v4' === $options['force_ip_resolve']) {
             $addresses = \Swoole\Coroutine::getCid() > 0
-                ? self::resolveAddressesInCoroutine($host, \AF_INET)
+                ? self::resolveAddressesInCoroutine($request, $host, \AF_INET, $lookupTimeout)
                 : (new Psr7\ErrorScope())->run(static function () use ($host) {
                     return gethostbynamel($host);
                 });
             if (!$addresses) {
+                if ($deadline !== null && Clock::now() >= $deadline) {
+                    throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+                }
+
                 throw new ConnectException(\sprintf("Could not resolve IPv4 address for host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
             }
 
             return $addresses;
         }
-        if ('v6' === $options['force_ip_resolve']) {
-            $addresses = [];
-            if (\function_exists('socket_addrinfo_lookup')) {
-                if (\Swoole\Coroutine::getCid() > 0) {
-                    foreach (self::resolveAddressesInCoroutine($host, \AF_INET6) as $address) {
-                        $addresses[] = '['.$address.']';
-                    }
-                } else {
-                    // PHP 7.4 does not accept null for the service.
-                    foreach (\socket_addrinfo_lookup($host, '0', ['ai_family' => \AF_INET6, 'ai_socktype' => \SOCK_STREAM]) ?: [] as $info) {
-                        $addresses[] = '['.\socket_addrinfo_explain($info)['ai_addr']['sin6_addr'].']';
-                    }
+
+        $addresses = [];
+        if (\function_exists('socket_addrinfo_lookup')) {
+            if (\Swoole\Coroutine::getCid() > 0) {
+                foreach (self::resolveAddressesInCoroutine($request, $host, \AF_INET6, $lookupTimeout) as $address) {
+                    $addresses[] = '['.$address.']';
                 }
             } else {
-                $records = (new Psr7\ErrorScope())->run(static function () use ($host) {
-                    return \dns_get_record($host, \DNS_AAAA);
-                });
-                foreach ($records ?: [] as $record) {
-                    if (isset($record['ipv6'])) {
-                        $addresses[] = '['.$record['ipv6'].']';
-                    }
+                // PHP 7.4 does not accept null for the service.
+                foreach (\socket_addrinfo_lookup($host, '0', ['ai_family' => \AF_INET6, 'ai_socktype' => \SOCK_STREAM]) ?: [] as $info) {
+                    $addresses[] = '['.\socket_addrinfo_explain($info)['ai_addr']['sin6_addr'].']';
                 }
             }
-            if ($addresses === []) {
-                throw new ConnectException(\sprintf("Could not resolve IPv6 address for host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+        } else {
+            $records = (new Psr7\ErrorScope())->run(static function () use ($host) {
+                return \dns_get_record($host, \DNS_AAAA);
+            });
+            foreach ($records ?: [] as $record) {
+                if (isset($record['ipv6'])) {
+                    $addresses[] = '['.$record['ipv6'].']';
+                }
+            }
+        }
+        if ($addresses === []) {
+            if ($deadline !== null && Clock::now() >= $deadline) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
             }
 
-            return $addresses;
+            throw new ConnectException(\sprintf("Could not resolve IPv6 address for host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
         }
 
-        return [];
+        return $addresses;
     }
 
     /**
      * @return list<string>
      */
-    private static function resolveAddressesInCoroutine(string $host, int $family): array
-    {
+    private static function resolveAddressesInCoroutine(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        string $host,
+        int $family,
+        float $timeout
+    ): array {
         \swoole_clear_error();
-        $addresses = \Swoole\Coroutine\System::getaddrinfo($host, $family, \SOCK_STREAM);
+        $addresses = \Swoole\Coroutine\System::getaddrinfo($host, $family, \SOCK_STREAM, \STREAM_IPPROTO_TCP, '', $timeout);
         if (!$addresses) {
             if (CoroutineCancellation::interrupted(\SWOOLE_ERROR_CO_CANCELED)) {
                 throw new CanceledException('Resolving the host was canceled.');
+            }
+
+            if ($timeout > 0 && \swoole_last_error() === \SWOOLE_ERROR_CO_TIMEDOUT) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
             }
 
             return [];

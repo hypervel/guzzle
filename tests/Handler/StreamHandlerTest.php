@@ -8387,6 +8387,7 @@ class StreamHandlerTest extends TestCase
                 (new StreamHandler())(new Request('GET', 'http://'.$host.'/'), [
                     'force_ip_resolve' => $family,
                     'proxy' => '',
+                    'timeout' => 5,
                     'on_stats' => static function (TransferStats $stats) use (&$reported): void {
                         $reported[] = $stats;
                     },
@@ -8397,6 +8398,7 @@ class StreamHandlerTest extends TestCase
         });
 
         self::assertInstanceOf(ConnectException::class, $failure);
+        self::assertNotInstanceOf(ConnectTimeoutException::class, $failure);
         self::assertCount(1, $reported);
         self::assertSame($failure, $reported[0]->getHandlerErrorData());
     }
@@ -8405,6 +8407,176 @@ class StreamHandlerTest extends TestCase
     {
         yield 'v4' => ['v4'];
         yield 'v6' => ['v6'];
+    }
+
+    /**
+     * @dataProvider forceIpResolveRouteProvider
+     */
+    public function testForceIpResolveTimeoutRejectsBeforeSending(bool $viaProxy): void
+    {
+        Server::flush();
+        Server::enqueue([new Response(200)]);
+
+        $reported = [];
+        $failure = null;
+        $request = $viaProxy
+            ? new Request('POST', 'http://origin.example/')
+            : new Request('POST', 'http://slow.test:8126/');
+        $options = [
+            'force_ip_resolve' => 'v4',
+            'proxy' => $viaProxy ? 'http://slow.test:8126' : '',
+            'timeout' => 0.03,
+            'on_stats' => static function (TransferStats $stats) use (&$reported): void {
+                $reported[] = $stats;
+            },
+        ];
+
+        $_SERVER['gethostbynamel'] = [
+            'slow.test' => static function (): array {
+                \usleep(80000);
+
+                return ['127.0.0.1'];
+            },
+        ];
+
+        try {
+            (new StreamHandler())($request, $options)->wait();
+        } catch (\Throwable $e) {
+            $failure = $e;
+        } finally {
+            unset($_SERVER['gethostbynamel']);
+        }
+
+        self::assertInstanceOf(ConnectTimeoutException::class, $failure);
+        self::assertSame("Timed out resolving host 'slow.test'", $failure->getMessage());
+        self::assertSame((string) $request->getUri(), (string) $failure->getRequest()->getUri());
+        self::assertCount(1, $reported);
+        self::assertSame($reported[0]->getRequest(), $failure->getRequest());
+        self::assertSame($failure, $reported[0]->getHandlerErrorData());
+        self::assertFalse($reported[0]->hasResponse());
+        self::assertCount(0, Server::received());
+    }
+
+    public function testForceIpResolveTimeoutConsumesBudgetBeforeConnecting(): void
+    {
+        Server::flush();
+        Server::enqueue([new Response(200)]);
+
+        $_SERVER['gethostbynamel'] = [
+            'slow.test' => static function (): array {
+                \usleep(100000);
+
+                return ['127.0.0.1'];
+            },
+        ];
+
+        try {
+            $response = (new StreamHandler())(new Request('GET', 'http://slow.test:8126/'), [
+                'force_ip_resolve' => 'v4',
+                'proxy' => '',
+                'stream' => true,
+                'timeout' => 2.0,
+            ])->wait();
+        } finally {
+            unset($_SERVER['gethostbynamel']);
+        }
+
+        $opts = \stream_context_get_options($response->getBody()->detach());
+        self::assertSame(200, $response->getStatusCode());
+        self::assertLessThan(1.95, $opts['http']['timeout']);
+    }
+
+    /**
+     * @dataProvider resolveAddressesInCoroutineFamilyProvider
+     */
+    public function testResolveAddressesInCoroutineTimesOutWithConnectTimeoutException(int $family): void
+    {
+        if (!\function_exists('proc_open') || !\function_exists('posix_mkfifo')) {
+            self::markTestSkipped('Testing Swoole getaddrinfo timeout requires proc_open() and posix_mkfifo().');
+        }
+
+        $script = <<<'PHP'
+require $argv[1];
+$family = (int) $argv[2];
+\swoole_async_set(['aio_core_worker_num' => 1, 'aio_worker_num' => 1]);
+\Swoole\Coroutine::set(['hook_flags' => 0]);
+$fifo = \sys_get_temp_dir().'/guzzle-getaddrinfo-timeout-'.\getmypid().'.fifo';
+if (!\posix_mkfifo($fifo, 0600)) {
+    \fwrite(\STDERR, "Failed to create FIFO\n");
+    exit(2);
+}
+
+$exitCode = 1;
+$waitedTooLong = false;
+try {
+    \Swoole\Coroutine\run(static function () use ($fifo, $family, &$exitCode, &$waitedTooLong): void {
+        \Swoole\Coroutine::create(static function () use ($fifo): void {
+            \Swoole\Coroutine\System::readFile($fifo);
+        });
+
+        $lookupDone = new \Swoole\Coroutine\Channel(1);
+        \Swoole\Coroutine::create(static function () use ($family, $lookupDone, &$exitCode): void {
+            $request = new \GuzzleHttp\Psr7\Request('GET', 'http://localhost:8126/');
+            $method = new \ReflectionMethod(\GuzzleHttp\Handler\StreamHandler::class, 'resolveAddressesInCoroutine');
+
+            try {
+                $method->invoke(null, $request, 'localhost', $family, 0.02);
+                \fwrite(\STDERR, "Expected ConnectTimeoutException\n");
+            } catch (\GuzzleHttp\Exception\ConnectTimeoutException $e) {
+                if ($e->getMessage() === "Timed out resolving host 'localhost'" && $e->getRequest() === $request) {
+                    $exitCode = 0;
+                } else {
+                    \fwrite(\STDERR, "Unexpected exception message or request: {$e->getMessage()}\n");
+                }
+            } catch (\Throwable $e) {
+                \fwrite(\STDERR, 'Unexpected throwable: '.\get_class($e).': '.$e->getMessage()."\n");
+            } finally {
+                $lookupDone->push(true);
+            }
+        });
+
+        if ($lookupDone->pop(2) === false) {
+            $waitedTooLong = true;
+            \fwrite(\STDERR, "Lookup did not time out within 2s\n");
+        }
+
+        $writer = \fopen($fifo, 'w');
+        if (\is_resource($writer)) {
+            \fwrite($writer, 'DONE');
+            \fclose($writer);
+        }
+    });
+} finally {
+    @\unlink($fifo);
+}
+exit($waitedTooLong ? 1 : $exitCode);
+PHP;
+
+        $process = \proc_open(
+            [\PHP_BINARY, '-r', $script, __DIR__.'/../../vendor/autoload.php', (string) $family],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        self::assertIsResource($process);
+
+        $stdout = \stream_get_contents($pipes[1]);
+        $stderr = \stream_get_contents($pipes[2]);
+        \fclose($pipes[1]);
+        \fclose($pipes[2]);
+
+        self::assertSame(0, \proc_close($process), 'stdout: '.$stdout.' stderr: '.$stderr);
+    }
+
+    public static function resolveAddressesInCoroutineFamilyProvider(): iterable
+    {
+        yield 'AF_INET' => [\AF_INET];
+        yield 'AF_INET6' => [\AF_INET6];
+    }
+
+    public static function forceIpResolveRouteProvider(): iterable
+    {
+        yield 'direct' => [false];
+        yield 'proxy' => [true];
     }
 
     private static function requestWithUnvalidatedHeader(string $name, string $value): RequestInterface

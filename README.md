@@ -67,10 +67,11 @@ Guzzle client, including clients that SDKs create. This fork adds:
   response can cancel a delayed request before it is sent. The stream handler
   keeps `on_stats` failures local to each transfer so nested requests cannot
   trigger a second callback or leave an exception on the shared handler, closes
-  the transport if stream-factory or sink setup fails, and leaves stacked split
-  `Content-Encoding` headers intact instead of partially decoding them. Response
-  header parsing, request URI building and IDN conversion keep their header and
-  URI arguments out of exception traces, as these can carry credentials.
+  the transport if stream-factory or sink setup fails, counts forced DNS
+  resolution against `timeout`, and leaves stacked split `Content-Encoding`
+  headers intact instead of partially decoding them. Response header parsing,
+  request URI building and IDN conversion keep their header and URI arguments
+  out of exception traces, as these can carry credentials.
 
 > [!IMPORTANT]
 > This fork keeps upstream's public API. Once installed, it replaces
