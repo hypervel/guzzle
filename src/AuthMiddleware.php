@@ -8,6 +8,7 @@ use GuzzleHttp\Auth\DigestAuth;
 use GuzzleHttp\Auth\DigestChallenge;
 use GuzzleHttp\Exception\InvalidArgumentException;
 use GuzzleHttp\Exception\ResponseException;
+use GuzzleHttp\Handler\CoroutineCancellation;
 use GuzzleHttp\Promise as P;
 use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\HttpFactory;
@@ -17,6 +18,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UriInterface;
+use Swoole\Coroutine\CanceledException;
 
 /**
  * Applies built-in Basic authentication and handles Digest authentication
@@ -192,7 +194,7 @@ final class AuthMiddleware
             : null;
 
         if ($preemptive !== null) {
-            $preemptiveOptions = self::withTemporarySink($options);
+            $preemptiveOptions = self::withholdSink($options);
             unset($preemptiveOptions['auth']);
 
             return ($this->nextHandler)($preemptive, $preemptiveOptions)->then(
@@ -218,7 +220,7 @@ final class AuthMiddleware
             );
         }
 
-        $probeOptions = self::withTemporarySink($options);
+        $probeOptions = self::withholdSink($options);
         unset($probeOptions['auth']);
 
         [$probeRequest, $bodyWithheld] = self::probeRequest($request, $options);
@@ -256,6 +258,8 @@ final class AuthMiddleware
             if ($request->getBody()->getSize() !== 0) {
                 return null;
             }
+        } catch (CanceledException $e) {
+            throw $e;
         } catch (\Exception $e) {
             return null;
         }
@@ -306,6 +310,8 @@ final class AuthMiddleware
 
         try {
             $size = $probe->getBody()->getSize();
+        } catch (CanceledException $e) {
+            throw $e;
         } catch (\Exception $e) {
             $size = null;
         }
@@ -388,6 +394,8 @@ final class AuthMiddleware
 
         try {
             self::rewindBodyForRetry($request, $bodyWithheld);
+        } catch (CanceledException $e) {
+            throw $e;
         } catch (\Exception $e) {
             $response = self::restoreOriginalSink($request, $response, $probeOptions);
 
@@ -436,7 +444,7 @@ final class AuthMiddleware
         // The caller's delay applies once, before the first Digest leg, not
         // before each handshake retry.
         unset($downstreamOptions[RequestOptions::DELAY]);
-        $downstreamOptions = self::withTemporarySink($downstreamOptions);
+        $downstreamOptions = self::withholdSink($downstreamOptions);
         unset($downstreamOptions['auth']);
 
         $retryRequest = $request->withHeader('Authorization', $authorization);
@@ -691,6 +699,8 @@ final class AuthMiddleware
                 if ($body->getSize() === 0) {
                     return;
                 }
+            } catch (CanceledException $e) {
+                throw $e;
             } catch (\Exception $e) {
                 // Fall through to the standard rewind path.
             }
@@ -705,10 +715,11 @@ final class AuthMiddleware
         }
     }
 
-    private static function withTemporarySink(
-        #[\SensitiveParameter]
-        array $options
-    ): array {
+    private static function withholdSink(array $options): array
+    {
+        // A key inherited from above is not this call's sink to restore.
+        unset($options['__guzzle_auth_original_sink']);
+
         // The 'stream' option is deliberately not checked here: the cURL
         // handlers do not support streaming and write each leg to the sink,
         // so a configured sink always needs challenge-body protection.
@@ -716,14 +727,11 @@ final class AuthMiddleware
             return $options;
         }
 
-        $streamFactory = self::requireStreamFactory(
-            $options[RequestOptions::STREAM_FACTORY] ?? new HttpFactory()
-        );
-
+        // Without a sink every handler call buffers into a stream of its own,
+        // so a call repeated below this middleware cannot add to an earlier
+        // body.
         $options['__guzzle_auth_original_sink'] = $options[RequestOptions::SINK];
-        $options[RequestOptions::SINK] = $streamFactory->createStreamFromResource(
-            Psr7\Utils::tryFopen('php://temp', 'w+')
-        );
+        unset($options[RequestOptions::SINK]);
 
         return $options;
     }
@@ -740,21 +748,33 @@ final class AuthMiddleware
             return $response;
         }
 
+        $originalSink = $options['__guzzle_auth_original_sink'];
+
         try {
             $source = $response->getBody();
             if ($source->isSeekable()) {
                 $source->rewind();
             }
 
-            $target = self::streamForOriginalSink($options['__guzzle_auth_original_sink']);
+            $target = self::streamForOriginalSink($originalSink);
+            // Hypervel unwraps stock-stream cancellations at each read/write
+            // boundary so a stock sink never unwraps a custom source failure.
+            $copySource = CoroutineCancellation::isStockStream($source)
+                ? self::decorateCancelableRead($source)
+                : $source;
+            $copyTarget = (\is_resource($originalSink) || CoroutineCancellation::isStockStream($target))
+                ? self::decorateCancelableWrite($target)
+                : $target;
 
-            Psr7\Utils::copyToStream($source, $target);
+            Psr7\Utils::copyToStream($copySource, $copyTarget);
 
             if ($target->isSeekable()) {
                 $target->rewind();
             }
 
             return $response->withBody($target);
+        } catch (CanceledException $e) {
+            throw $e;
         } catch (\Exception $e) {
             throw new ResponseException(
                 $e->getMessage() !== '' ? $e->getMessage() : 'Failed to write the response body',
@@ -763,6 +783,46 @@ final class AuthMiddleware
                 $e
             );
         }
+    }
+
+    private static function decorateCancelableRead(StreamInterface $stream): StreamInterface
+    {
+        return Psr7\FnStream::decorate($stream, [
+            'close' => static function (): void {
+            },
+            'read' => static function (int $length) use ($stream): string {
+                try {
+                    return $stream->read($length);
+                } catch (\Exception $e) {
+                    $cancellation = CoroutineCancellation::fromStreamFailure($e, true);
+                    if ($cancellation !== null) {
+                        throw $cancellation;
+                    }
+
+                    throw $e;
+                }
+            },
+        ]);
+    }
+
+    private static function decorateCancelableWrite(StreamInterface $stream): StreamInterface
+    {
+        return Psr7\FnStream::decorate($stream, [
+            'close' => static function (): void {
+            },
+            'write' => static function (string $data) use ($stream): int {
+                try {
+                    return $stream->write($data);
+                } catch (\Exception $e) {
+                    $cancellation = CoroutineCancellation::fromStreamFailure($e, true);
+                    if ($cancellation !== null) {
+                        throw $cancellation;
+                    }
+
+                    throw $e;
+                }
+            },
+        ]);
     }
 
     /**
@@ -779,6 +839,21 @@ final class AuthMiddleware
         if (!$reason instanceof ResponseException || !\array_key_exists('__guzzle_auth_original_sink', $options)) {
             /** @var PromiseInterface<ResponseInterface, mixed> */
             return P\Create::rejectionFor($reason);
+        }
+
+        try {
+            // A transfer that fails before a body byte leaves the sink
+            // untouched.
+            $body = $reason->getResponse()->getBody();
+            if (!$body->isReadable() || $body->getSize() === 0) {
+                /** @var PromiseInterface<ResponseInterface, mixed> */
+                return P\Create::rejectionFor($reason);
+            }
+        } catch (CanceledException $e) {
+            /** @var PromiseInterface<ResponseInterface, mixed> */
+            return P\Create::rejectionFor($e);
+        } catch (\Exception $e) {
+            // Fall through to the copy.
         }
 
         try {

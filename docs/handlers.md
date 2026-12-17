@@ -441,12 +441,12 @@ opens successfully. If PHP rejects peer verification or another stream-open
 step fails, any session reported during that attempt is discarded.
 
 When the stream handler sees requests or TLS settings that cannot safely share
-automatic session state, such as plain `http://` requests, proxies that use TLS
-stream transports, certificate-capture stream context options, `no_ticket`,
-`verify` with a path, `cert`, or `ssl_key`, it will not apply automatic TLS
-session sharing. Preferred modes continue without sharing, and `HANDLER_REQUIRE`
-fails loudly. Unsupported or conflicting raw stream context TLS options are
-still rejected by the stream handler before sharing is applied.
+automatic session state, such as plain `http://` requests, certificate-capture
+stream context options, `no_ticket`, `verify` with a path, `cert`, or `ssl_key`,
+it will not apply automatic TLS session sharing. Preferred modes continue
+without sharing, and `HANDLER_REQUIRE` fails loudly. Unsupported or conflicting
+raw stream context TLS options are still rejected by the stream handler before
+sharing is applied.
 
 TLS session sharing never sends TLS 1.3 early data (0-RTT). Shared sessions only
 resume the TLS handshake, and the PHP 8.6 `early_data` stream context option is
@@ -567,6 +567,7 @@ request options are a subset of request options called "transfer options".
 - [`progress`](request-options.md#progress)
 - [`protocols`](request-options.md#protocols)
 - [`proxy`](request-options.md#proxy)
+- [`proxy_tls`](request-options.md#proxy_tls)
 - [`read_timeout`](request-options.md#read_timeout)
 - [`sink`](request-options.md#sink)
 - [`timeout`](request-options.md#timeout)
@@ -620,12 +621,12 @@ far, the total number of bytes expected to be uploaded, and the number of bytes
 uploaded so far. With the built-in cURL handlers, returning a truthy value
 aborts the transfer and rejects the request promise with a
 `GuzzleHttp\Exception\ResponseException` when a response is available, or a
-`GuzzleHttp\Exception\RequestException` otherwise. If the callback throws, the
-cURL handlers reject the promise with the same response-aware classification
-while wrapping the thrown exception. The built-in stream handler treats progress
-callbacks as notifications and ignores return values. A handler that cannot
-provide progress information should reject the option or clearly document that
-progress reporting is unsupported.
+`GuzzleHttp\Exception\RequestException` otherwise. If the callback throws an
+exception before the promise settles, the built-in handlers reject the promise
+with the same response-aware classification while wrapping the thrown exception.
+The built-in stream handler treats progress callbacks as notifications and
+ignores return values. A handler that cannot provide progress information should
+reject the option or clearly document that progress reporting is unsupported.
 
 ### Promise Queue Integration
 

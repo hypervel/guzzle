@@ -403,6 +403,50 @@ class CurlFactoryTest extends TestCase
         }
     }
 
+    public function testAllowsPathAsIsCurlOptionOnFixedCurlVersion(): void
+    {
+        if (!\defined('CURLOPT_PATH_AS_IS')) {
+            self::markTestSkipped('CURLOPT_PATH_AS_IS is not available.');
+        }
+
+        $option = (int) \constant('CURLOPT_PATH_AS_IS');
+
+        $factory = new CurlFactory(1);
+        $easy = self::createOnFactory($factory, '7.84.0', Server::$url, [
+            'curl' => [
+                $option => true,
+            ],
+        ]);
+
+        try {
+            self::assertTrue($_SERVER['_curl'][$option]);
+        } finally {
+            $factory->release($easy);
+        }
+    }
+
+    public function testRejectsPathAsIsCurlOptionOnAffectedCurlVersion(): void
+    {
+        if (!\defined('CURLOPT_PATH_AS_IS')) {
+            self::markTestSkipped('CURLOPT_PATH_AS_IS is not available.');
+        }
+
+        $body = new Psr7\NoSeekStream(Psr7\Utils::streamFor('abc'));
+
+        try {
+            self::createRequestOnFactory(new CurlFactory(1), '7.83.1', new Psr7\Request('PUT', Server::$url, [], $body), [
+                'curl' => [
+                    (int) \constant('CURLOPT_PATH_AS_IS') => true,
+                ],
+            ]);
+
+            self::fail('Expected RequestException');
+        } catch (RequestException $e) {
+            self::assertSame('The CURLOPT_PATH_AS_IS cURL option requires libcurl 7.84.0 or newer.', $e->getMessage());
+            self::assertSame(0, $body->tell());
+        }
+    }
+
     public function testAllowsPrereqFunctionCurlOption(): void
     {
         if (!\defined('CURLOPT_PREREQFUNCTION')) {
@@ -489,14 +533,22 @@ class CurlFactoryTest extends TestCase
 
     public function testRejectsSslOptionsCurlOptionOnAffectedCurlVersion(): void
     {
-        $this->expectException(RequestException::class);
-        $this->expectExceptionMessage('The CURLOPT_SSL_OPTIONS cURL option requires libcurl 7.83.1 or newer.');
+        $body = new Psr7\NoSeekStream(Psr7\Utils::streamFor('abc'));
+        $request = new Psr7\Request('PUT', Server::$url, [], $body);
 
-        self::createOnFactory(new CurlFactory(1), '7.83.0', Server::$url, [
-            'curl' => [
-                \CURLOPT_SSL_OPTIONS => \CURLSSLOPT_ALLOW_BEAST,
-            ],
-        ]);
+        try {
+            self::createRequestOnFactory(new CurlFactory(1), '7.83.0', $request, [
+                'curl' => [
+                    \CURLOPT_SSL_OPTIONS => \CURLSSLOPT_ALLOW_BEAST,
+                ],
+            ]);
+
+            self::fail('Expected RequestException');
+        } catch (RequestException $e) {
+            self::assertSame('The CURLOPT_SSL_OPTIONS cURL option requires libcurl 7.83.1 or newer.', $e->getMessage());
+            self::assertSame($request, $e->getRequest());
+            self::assertSame(0, $body->tell());
+        }
     }
 
     public function testRejectsCurlProxyHeaderEntriesContainingNewlines(): void
@@ -1167,6 +1219,10 @@ class CurlFactoryTest extends TestCase
         $cases = [
             'cookie header' => ['CURLOPT_COOKIE', 'name=value', 'the "Cookie" request header or Guzzle cookie middleware'],
             'pipewait' => ['CURLOPT_PIPEWAIT', true, 'the "multiplex" request option'],
+            'proxy ca directory' => ['CURLOPT_PROXY_CAPATH', '/path/to/certs', 'the "proxy_tls" request option'],
+            'proxy ca file' => ['CURLOPT_PROXY_CAINFO', '/path/to/ca.pem', 'the "proxy_tls" request option'],
+            'proxy verify host' => ['CURLOPT_PROXY_SSL_VERIFYHOST', 0, 'the "proxy_tls" request option'],
+            'proxy verify peer' => ['CURLOPT_PROXY_SSL_VERIFYPEER', false, 'the "proxy_tls" request option'],
             'seek function' => ['CURLOPT_SEEKFUNCTION', static function (): int {
                 return 0;
             }, 'the request body'],
@@ -1778,7 +1834,7 @@ class CurlFactoryTest extends TestCase
     {
         self::skipIfWindows();
 
-        unset($_SERVER['HTTP_PROXY'], $_SERVER['HTTPS_PROXY'], $_SERVER['NO_PROXY']);
+        unset($_SERVER['HTTP_PROXY'], $_SERVER['HTTPS_PROXY'], $_SERVER['NO_PROXY'], $_ENV['HTTP_PROXY']);
 
         self::withProxyEnvironment([
             'https_proxy' => 'http://env.example.com:8125',
@@ -2042,6 +2098,153 @@ class CurlFactoryTest extends TestCase
                 self::setCurlVersionInfo($previousVersionInfo);
             }
         });
+    }
+
+    public static function proxyTlsVerifyProvider(): array
+    {
+        return [
+            'file' => [__FILE__, 2, true, __FILE__, null],
+            'directory' => [__DIR__, 2, true, null, __DIR__],
+            'default store' => [true, 2, true, null, null],
+            'disabled' => [false, 0, false, null, null],
+        ];
+    }
+
+    /**
+     * @dataProvider proxyTlsVerifyProvider
+     *
+     * @param bool|string $verify
+     */
+    public function testAddsProxyTlsVerifyForHttpsProxy($verify, int $verifyHost, bool $verifyPeer, ?string $caInfo, ?string $caPath): void
+    {
+        if (!CurlVersion::supportsHttpsProxy()) {
+            self::markTestSkipped('HTTPS proxies are not supported by this cURL installation.');
+        }
+
+        $f = new CurlFactory(3);
+        $f->create(new Psr7\Request('GET', 'https://example.com'), [
+            'proxy' => 'https://proxy.example.com:3128',
+            'proxy_tls' => ['verify' => $verify],
+        ]);
+
+        self::assertSame($verifyHost, $_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_SSL_VERIFYHOST')]);
+        self::assertSame($verifyPeer, $_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_SSL_VERIFYPEER')]);
+        self::assertSame($caInfo, $_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_CAINFO')] ?? null);
+        self::assertSame($caPath, $_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_CAPATH')] ?? null);
+        self::assertArrayNotHasKey(\CURLOPT_SSL_VERIFYPEER, $_SERVER['_curl']);
+    }
+
+    public static function invalidProxyTlsProvider(): array
+    {
+        return [
+            'string' => ['/path/to/ca.pem', 'an array is required'],
+            'unknown key' => [['cert' => '/path/to/cert.pem'], 'unknown key provided'],
+            'verify type' => [['verify' => 1], 'verify must be a boolean or a string'],
+        ];
+    }
+
+    /**
+     * @dataProvider invalidProxyTlsProvider
+     *
+     * @param mixed $proxyTls
+     */
+    public function testValidatesProxyTls($proxyTls, string $message): void
+    {
+        $f = new CurlFactory(3);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Invalid proxy_tls request option: '.$message);
+
+        $f->create(new Psr7\Request('GET', Server::$url), ['proxy_tls' => $proxyTls]);
+    }
+
+    public function testValidatesProxyTlsVerify(): void
+    {
+        if (!CurlVersion::supportsHttpsProxy()) {
+            self::markTestSkipped('HTTPS proxies are not supported by this cURL installation.');
+        }
+
+        $f = new CurlFactory(3);
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('SSL CA bundle not found: /does/not/exist');
+
+        $f->create(new Psr7\Request('GET', 'https://example.com'), [
+            'proxy' => 'https://proxy.example.com:3128',
+            'proxy_tls' => ['verify' => '/does/not/exist'],
+        ]);
+    }
+
+    public function testAllowsProxyTlsForHttpRequestsOnFixedCurlVersion(): void
+    {
+        $httpsProxyFeature = \defined('CURL_VERSION_HTTPS_PROXY') ? \CURL_VERSION_HTTPS_PROXY : (1 << 21);
+        $previousVersionInfo = self::setCurlVersionInfo(['version' => '8.5.0', 'features' => self::curlSslFeature() | $httpsProxyFeature]);
+
+        try {
+            $f = new CurlFactory(3);
+            $f->create(new Psr7\Request('GET', 'http://example.com'), [
+                'proxy' => 'https://proxy.example.com:3128',
+                'proxy_tls' => ['verify' => false],
+            ]);
+
+            self::assertFalse($_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_SSL_VERIFYPEER')]);
+        } finally {
+            self::setCurlVersionInfo($previousVersionInfo);
+        }
+    }
+
+    public static function proxyTlsNonDefaultVerifyProvider(): array
+    {
+        return [
+            'file' => [__FILE__],
+            'disabled' => [false],
+        ];
+    }
+
+    /**
+     * @dataProvider proxyTlsNonDefaultVerifyProvider
+     *
+     * @param bool|string $verify
+     */
+    public function testRejectsProxyTlsForHttpRequestsOnAffectedCurlVersion($verify): void
+    {
+        $httpsProxyFeature = \defined('CURL_VERSION_HTTPS_PROXY') ? \CURL_VERSION_HTTPS_PROXY : (1 << 21);
+        $previousVersionInfo = self::setCurlVersionInfo(['version' => '8.4.0', 'features' => self::curlSslFeature() | $httpsProxyFeature]);
+
+        try {
+            $f = new CurlFactory(3);
+            // libcurl has always compared the proxy's TLS settings for an https
+            // target.
+            $f->create(new Psr7\Request('GET', 'https://example.com'), [
+                'proxy' => 'https://proxy.example.com:3128',
+                'proxy_tls' => ['verify' => false],
+            ]);
+            self::assertFalse($_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_SSL_VERIFYPEER')]);
+
+            // Connections made without the option have the default.
+            $f->create(new Psr7\Request('GET', 'http://example.com'), [
+                'proxy' => 'https://proxy.example.com:3128',
+                'proxy_tls' => ['verify' => true],
+            ]);
+            self::assertTrue($_SERVER['_curl'][(int) \constant('CURLOPT_PROXY_SSL_VERIFYPEER')]);
+
+            // A proxy without TLS has no settings to compare.
+            $f->create(new Psr7\Request('GET', 'http://example.com'), [
+                'proxy' => 'http://proxy.example.com:3128',
+                'proxy_tls' => ['verify' => false],
+            ]);
+            self::assertArrayNotHasKey((int) \constant('CURLOPT_PROXY_SSL_VERIFYPEER'), $_SERVER['_curl']);
+
+            $this->expectException(RequestException::class);
+            $this->expectExceptionMessage('Invalid proxy_tls request option: libcurl 8.5.0 or newer is required for HTTP requests sent through an HTTPS proxy');
+
+            $f->create(new Psr7\Request('GET', 'http://example.com'), [
+                'proxy' => 'https://proxy.example.com:3128',
+                'proxy_tls' => ['verify' => $verify],
+            ]);
+        } finally {
+            self::setCurlVersionInfo($previousVersionInfo);
+        }
     }
 
     public function testSectionsEnvironmentCredentialedProxyOnAffectedCurlVersion(): void
@@ -4244,7 +4447,7 @@ class CurlFactoryTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('The CURLSSLOPT_EARLYDATA bit of the CURLOPT_SSL_OPTIONS cURL option cannot be combined with the "crypto_groups" request option.');
 
-        $f->create(new Psr7\Request('GET', 'https://example.com'), [
+        self::createOnFactory($f, '7.83.1', 'https://example.com', [
             'crypto_groups' => ['X25519MLKEM768'],
             'curl' => [\CURLOPT_SSL_OPTIONS => $sslOptions],
         ]);

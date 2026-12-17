@@ -646,6 +646,7 @@ defined by the installed PHP cURL extension:
 - `CURLOPT_MAXAGE_CONN`
 - `CURLOPT_MAXCONNECTS`
 - `CURLOPT_MAXLIFETIME_CONN`
+- `CURLOPT_PATH_AS_IS`
 - `CURLOPT_PREREQFUNCTION`
 - `CURLOPT_PROXYHEADER`
 - `CURLOPT_PROXYUSERPWD`
@@ -689,6 +690,10 @@ are removed. An HTTP/1.x connection is not reused, because the upload on it can
 be unfinished. A raw `CURLOPT_HTTPAUTH` option keeps libcurl's replays, because
 answering a challenge needs them.
 
+`CURLOPT_PATH_AS_IS` requires libcurl 7.84.0 or newer, because libcurl 7.62.0 to
+7.83.1 ignores it when it replays a request; on older libcurl the request is
+rejected up front with a `RequestException`.
+
 Before PHP 8.6, a `CURLOPT_PREREQFUNCTION` callback that throws does not stop
 the request; return `CURL_PREREQFUNC_ABORT` to stop it.
 
@@ -719,12 +724,12 @@ the cURL origin header list; they are configured in cURL's proxy-header channel
 uses that list only for HTTP requests it actually sends to a proxy. Direct,
 no-proxy-bypassed, and SOCKS transfers therefore do not send the field to the
 origin server. An empty value uses cURL's `Proxy-Authorization;` form in the
-proxy-only list: it carries no credential or connection signature, but keeps
-its header-control meaning and suppresses proxy authorization generated from
-proxy URL userinfo. A non-empty credential is not bound to one proxy identity:
-it is sent to whichever proxy libcurl selects for the request. Raw
-`CURLOPT_PROXYHEADER` remains allow-listed and caller-controlled, and is always
-paired with header separation.
+proxy-only list: it carries no credential or connection signature, but keeps its
+header-control meaning and, on libcurl 7.59.0 or newer, suppresses proxy
+authorization generated from proxy URL userinfo. A non-empty credential is not
+bound to one proxy identity: it is sent to whichever proxy libcurl selects for
+the request. Raw `CURLOPT_PROXYHEADER` remains allow-listed and
+caller-controlled, and is always paired with header separation.
 
 In Guzzle 8, every first-class field requires libcurl 7.37.0 or newer built with
 proxy header separation support (with the `CURLOPT_PROXYHEADER`,
@@ -811,10 +816,10 @@ This option can be used to control how content-encoded response bodies are
 handled. By default, `decode_content` is set to true, meaning a response is
 decoded when the handler supports its content coding. The cURL handlers decode
 every coding the installed libcurl supports and fail the request on any other.
-The stream handler decodes `gzip` and `deflate` and returns a response with any
-other coding as it was received. A decoded response has no `Content-Encoding`
-or `Content-Length` header; the original values are kept in the
-`x-encoded-content-encoding` and `x-encoded-content-length` headers.
+The stream handler decodes `gzip`, `x-gzip`, and `deflate` and returns a
+response with any other coding as it was received. A decoded response has no
+`Content-Encoding` or `Content-Length` header; the original values are kept in
+the `x-encoded-content-encoding` and `x-encoded-content-length` headers.
 
 When set to `false`, the body of a response is never decoded, meaning the bytes
 pass through the handler unchanged.
@@ -931,6 +936,9 @@ $client->request('GET', '/foo', ['force_ip_resolve' => 'v6']);
 ```
 
 Only the exact, case-sensitive values `v4` and `v6` are accepted.
+
+Without the `sockets` extension, the stream handler looks up IPv6 addresses in
+DNS only and ignores `v6` for a request through a proxy.
 
 > [!NOTE]
 > This setting must be supported by the HTTP handler used to send a request.
@@ -1502,15 +1510,16 @@ The function accepts the following positional arguments:
 With the built-in cURL handlers, returning a truthy value aborts the transfer
 and rejects the request promise with a `GuzzleHttp\Exception\ResponseException`
 when a response is available, or a `GuzzleHttp\Exception\RequestException`
-otherwise. If the callable throws, the built-in cURL handlers abort the transfer
-and reject the promise with the same response-aware classification while
-wrapping the thrown exception. If a built-in handler receives a progress byte
-count that cannot be represented as a PHP integer, the transfer is rejected
-before the callback is invoked. The built-in stream handler treats progress
-callbacks as notifications only and ignores return values. When a server sends
-two or more interim responses, the handler reports the expected download total
-of the second interim response, normally zero, and counts the header bytes of
-the responses after the second one as downloaded.
+otherwise. If the callable throws an exception before the promise settles, the
+built-in handlers abort the transfer and reject the promise with the same
+response-aware classification while wrapping the thrown exception. If a built-in
+handler receives a progress byte count that cannot be represented as a PHP
+integer, the transfer is rejected before the callback is invoked. The built-in
+stream handler treats progress callbacks as notifications only and ignores
+return values. When a server sends two or more interim responses, the handler
+reports the expected download total of the second interim response, normally
+zero, and counts the header bytes of the responses after the second one as
+downloaded.
 
 ```php
 // Send a GET request to /get?foo=bar
@@ -1683,13 +1692,15 @@ that decision:
 | HTTP proxy for "https" requests (CONNECT tunnel) | yes (libcurl 7.54+) | yes |
 | HTTPS proxy (TLS to the proxy itself) | yes (libcurl 7.54+) | no |
 | SOCKS proxies (`socks4://`, `socks4a://`, `socks5://`, `socks5h://`) | yes | no |
-| Proxy credentials in the proxy URL | yes | yes (Basic only) |
+| Proxy credentials in the proxy URL | yes | yes (Basic only, `http://` and scheme-less proxies) |
 | Proxy resolution from environment variables | yes | yes |
 
 The TLS request options (`verify`, `cert`, `cert_type`, `ssl_key`,
 `ssl_key_type`, `crypto_groups`, `crypto_method` and `crypto_method_max`)
 configure the connection to the origin server, also when it is tunneled through
-a proxy, and not the connection to an HTTPS proxy.
+a proxy, and not the connection to an HTTPS proxy. Use the
+[`proxy_tls`](#proxy_tls) request option to configure how an HTTPS proxy's
+certificate is verified.
 
 The stream handler forwards requests through PHP's HTTP stream wrapper, which
 sends "http" requests to the proxy and establishes a CONNECT tunnel through it
@@ -1697,19 +1708,22 @@ for "https" requests. It rejects any proxy URL whose scheme it cannot execute,
 throwing an `InvalidArgumentException` before the request is sent. That covers
 `https://`, SOCKS (`socks4://`, `socks4a://`, `socks5://`, `socks5h://`), and
 anything other than `http://` or a raw PHP transport such as `tcp://`, `ssl://`,
-or `tls://`. An "https" request through an SSL/TLS-family transport fails,
-because PHP cannot start a second TLS session inside the one open to the proxy.
-For an "http" request through such a transport those TLS request options, other
-than `crypto_groups`, are used for the connection to the proxy instead, because
-PHP has one TLS configuration for a request, and the proxy's certificate is
-checked against the request's host name. A recognized SSL/TLS-family transport
-that this PHP build's `stream_get_transports()` does not provide (for example
-`tls://` on a build without OpenSSL) is build-specific, so it throws a
-`RequestException` instead of the `InvalidArgumentException` used for a scheme
-invalid on every build. The stream handler now resolves proxies from the
-environment too (see below); the scheme rejections above apply identically to an
-environment-resolved proxy. A proxy given without an explicit port defaults to
-port 1080, libcurl's default HTTP proxy port.
+or `tls://`. Credentials in a raw transport URL are rejected the same way. An
+"https" request through an SSL/TLS-family transport is rejected with a
+`RequestException` before connecting, because PHP cannot start a second TLS
+session inside the one open to the proxy. For an "http" request through such a
+transport those TLS request options, except `crypto_groups`, are used for the
+connection to the proxy instead, because PHP has one TLS configuration for a
+request; [`proxy_tls`](#proxy_tls) replaces `verify` there. The proxy's
+certificate is checked against the proxy's host name, which fails for an IPv6
+literal. A recognized SSL/TLS-family transport that this PHP build's
+`stream_get_transports()` does not provide (for example `tls://` on a build
+without OpenSSL) is build-specific, so it throws a `RequestException` instead of
+the `InvalidArgumentException` used for a scheme invalid on every build. The
+stream handler now resolves proxies from the environment too (see below); the
+scheme rejections above apply identically to an environment-resolved proxy. An
+`http://` or scheme-less proxy given without an explicit port defaults to port
+1080, libcurl's default HTTP proxy port.
 
 > [!WARNING]
 > The stream handler sends a proxied "http" request with an origin-form request
@@ -1793,9 +1807,12 @@ instead.
 
 Separately from the handler-level resolution above, a `GuzzleHttp\Client` maps
 the uppercase `HTTP_PROXY` (CLI SAPI only), `HTTPS_PROXY`, and `NO_PROXY`
-environment variables into a default for the `proxy` request option. The client
-mapping reads `$_SERVER` first, so it does honor SAPI-provided values such as
-those set with `fastcgi_param` or `SetEnv`. See
+environment variables into a default for the `proxy` request option. For
+`HTTPS_PROXY` and `NO_PROXY`, the client mapping reads `$_SERVER` first, so it
+does honor SAPI-provided values such as those set with `fastcgi_param` or
+`SetEnv`. `HTTP_PROXY` is read from `$_ENV` first and then the process
+environment, never from `$_SERVER`, because a `Proxy` request header can reach
+it under that name. See
 [Environment Variables](quick-start.md#environment-variables).
 
 > [!NOTE]
@@ -1852,6 +1869,38 @@ those set with `fastcgi_param` or `SetEnv`. See
 > proxy repeats that cost on each switch. Advanced users can still control cURL
 > connection reuse explicitly with the `curl` request option and
 > `CURLOPT_FRESH_CONNECT` or `CURLOPT_FORBID_REUSE`.
+
+## proxy_tls
+
+Summary
+TLS settings for the connection to a proxy.
+
+Types
+- array
+
+Default
+None. The cURL handlers verify an HTTPS proxy against libcurl's default CA
+store, which the `openssl.cafile` and `curl.cainfo` settings do not change.
+
+Constant
+`GuzzleHttp\RequestOptions::PROXY_TLS`
+
+```php
+// Verify an HTTPS proxy against a private CA.
+$client->request('GET', 'https://example.com', [
+    'proxy' => 'https://proxy.example.com:3128',
+    'proxy_tls' => ['verify' => '/path/to/proxy-ca.pem'],
+]);
+```
+
+> [!NOTE]
+> The `verify` key takes the values of the [`verify`](#verify) request option
+> and applies them to the certificate of whichever HTTPS proxy the request is
+> sent through; other keys are rejected. The option has no effect without a
+> proxy that uses TLS. On the cURL handler, a `verify` other than `true`
+> requires cURL 8.5.0 or higher for HTTP requests sent through an HTTPS proxy.
+> The stream handler applies the option to HTTP requests sent through an
+> SSL/TLS-family transport, where it replaces `verify`.
 
 ## query
 
@@ -2223,9 +2272,11 @@ before returning the response. If the sink is not seekable, the request still
 succeeds and the response body is left at the sink's current position, usually
 EOF.
 
-Digest authentication buffers intermediate challenge bodies away from a
-configured sink. A terminal 401 response, such as authentication failure or no
-usable Digest challenge, is the final response and its body is restored into the
+Digest authentication buffers each leg away from a configured sink and writes
+only the body of the response that ends the handshake to it, so neither a
+challenge body nor the body of a response that is retried during a leg reaches
+the sink. A terminal 401 response, such as authentication failure or no usable
+Digest challenge, is the final response and its body is restored into the
 configured sink.
 
 Every other response body is written to the sink, including the body of a
@@ -2420,8 +2471,9 @@ Describes the SSL certificate verification behavior of a request.
 > - Set to `true` to enable SSL certificate verification and use the default CA
 >   bundle provided by operating system.
 > - Set to `false` to disable certificate verification (this is insecure!).
-> - Set to a string to provide the path to a CA bundle to enable verification
->   using a custom certificate.
+> - Set to a string to provide the path to a CA bundle, or to a directory of CA
+>   certificates named by their subject hash, to enable verification using a
+>   custom certificate.
 
 Types
 - bool
@@ -2540,13 +2592,13 @@ Constant
 
 ```php
 // Force HTTP/1.0
-$request = $client->request('GET', '/get', ['version' => 1.0]);
+$response = $client->request('GET', '/get', ['version' => 1.0]);
 
 // Attempt HTTP/2 with the cURL handler
-$request = $client->request('GET', 'https://example.com', ['version' => 2.0]);
+$response = $client->request('GET', 'https://example.com', ['version' => 2.0]);
 
 // Attempt HTTP/3 with the cURL handler
-$request = $client->request('GET', 'https://example.com', ['version' => 3.1]);
+$response = $client->request('GET', 'https://example.com', ['version' => 3.1]);
 ```
 
 Guzzle defaults to HTTP/1.1. Set `version` when you want a request to use or

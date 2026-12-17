@@ -102,6 +102,9 @@ class Pool implements PromisorInterface
      *             https?: string|null,
      *             no?: string|array<array-key, string>|null
      *         },
+     *         proxy_tls?: array{
+     *             verify?: bool|string
+     *         },
      *         query?: array<array-key, mixed>|string,
      *         read_timeout?: int|float,
      *         retries?: int,
@@ -236,6 +239,9 @@ class Pool implements PromisorInterface
      *             http?: string|null,
      *             https?: string|null,
      *             no?: string|array<array-key, string>|null
+     *         },
+     *         proxy_tls?: array{
+     *             verify?: bool|string
      *         },
      *         query?: array<array-key, mixed>|string,
      *         read_timeout?: int|float,
@@ -378,6 +384,9 @@ class Pool implements PromisorInterface
      *         https?: string|null,
      *         no?: string|array<array-key, string>|null
      *     },
+     *     proxy_tls?: array{
+     *         verify?: bool|string
+     *     },
      *     query?: array<array-key, mixed>|string,
      *     read_timeout?: int|float,
      *     retries?: int,
@@ -454,6 +463,9 @@ class Pool implements PromisorInterface
      *         http?: string|null,
      *         https?: string|null,
      *         no?: string|array<array-key, string>|null
+     *     },
+     *     proxy_tls?: array{
+     *         verify?: bool|string
      *     },
      *     query?: array<array-key, mixed>|string,
      *     read_timeout?: int|float,
