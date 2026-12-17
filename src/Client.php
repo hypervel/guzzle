@@ -584,9 +584,11 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
             $builtUri = self::createUri((string) $builtUri, $uriFactory);
         }
 
-        $uri = $builtUri;
-        $request = $requestFactory->createRequest($method, $uri);
-        $request = Psr7\Utils::modifyRequest($request, ['version' => $version]);
+        // Hypervel sets the version at construction to skip a modifyRequest()
+        // pass. Custom factories still control the request they return.
+        $request = $requestFactory instanceof HttpFactory
+            ? new Psr7\Request($method, $builtUri, [], null, $version)
+            : Psr7\Utils::modifyRequest($requestFactory->createRequest($method, $builtUri), ['version' => $version]);
 
         return $this->transferWithGlobalMiddleware($request, $options);
     }
@@ -1682,7 +1684,8 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
         $streamFactory = self::requireStreamFactory($options[RequestOptions::STREAM_FACTORY] ?? new HttpFactory());
 
         if (isset($options['headers'])) {
-            if (array_keys($options['headers']) === range(0, count($options['headers']) - 1)) {
+            // Hypervel avoids two temporary arrays and still accepts [].
+            if ($options['headers'] !== [] && \array_is_list($options['headers'])) {
                 throw new InvalidArgumentException('The headers array must have header name as keys.');
             }
             $modify['set_headers'] = $options['headers'];
@@ -1761,18 +1764,20 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
             $options['_conditional']['Content-Type'] = self::getMultipartContentType($request->getBody());
         }
 
-        // Merge in conditional headers if they are not present.
+        // Hypervel adds defaults without rebuilding every existing header.
+        // Combine case variants only among defaults the caller didn't override.
         if (isset($options['_conditional'])) {
-            // Build up the changes so it's in a single clone of the message.
-            $modify = [];
-            foreach ($options['_conditional'] as $k => $v) {
-                $name = (string) $k;
-                if (!$request->hasHeader($name)) {
-                    $modify['set_headers'][$name] = $v;
+            $added = [];
+            foreach ($options['_conditional'] as $name => $value) {
+                $name = (string) $name;
+                $normalized = Psr7\Utils::asciiToLower($name);
+                if (isset($added[$normalized])) {
+                    $request = $request->withAddedHeader($added[$normalized], $value);
+                } elseif (!$request->hasHeader($name)) {
+                    $request = $request->withHeader($name, $value);
+                    $added[$normalized] = $name;
                 }
             }
-            $request = Psr7\Utils::modifyRequest($request, $modify);
-            // Don't pass this internal value along to middleware/handlers.
             unset($options['_conditional']);
         }
 

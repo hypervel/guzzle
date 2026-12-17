@@ -74,7 +74,17 @@ class PrepareBodyMiddleware
         // Add the expect header if needed.
         $this->addExpectHeader($request, $options, $modify, $bodySize);
 
-        return $fn(Psr7\Utils::modifyRequest($request, $modify), $options);
+        // Hypervel avoids rebuilding all headers unless modifyRequest() also
+        // needs to supply a missing Host from the URI.
+        if ($modify !== [] && !$request->hasHeader('Host') && $request->getUri()->getHost() !== '') {
+            return $fn(Psr7\Utils::modifyRequest($request, $modify), $options);
+        }
+
+        foreach ($modify['set_headers'] ?? [] as $name => $value) {
+            $request = $request->withHeader($name, $value);
+        }
+
+        return $fn($request, $options);
     }
 
     /**

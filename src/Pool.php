@@ -273,12 +273,24 @@ class Pool implements PromisorInterface
         #[\SensitiveParameter]
         array $options = []
     ): array {
-        $res = [];
+        // Hypervel reserves positions in request order because keys and
+        // completion times can sort differently. Keep lazy requests lazy.
+        if (\is_array($requests)) {
+            $res = \array_fill_keys(\array_keys($requests), null);
+        } else {
+            $res = [];
+            $requests = (static function () use ($requests, &$res): \Generator {
+                foreach ($requests as $key => $request) {
+                    $res[$key] = null;
+                    yield $key => $request;
+                }
+            })();
+        }
+
         self::cmpCallback($options, 'fulfilled', $res);
         self::cmpCallback($options, 'rejected', $res);
         $pool = new static($client, $requests, $options);
         $pool->promise()->wait();
-        \ksort($res);
 
         return $res;
     }

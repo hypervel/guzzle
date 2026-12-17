@@ -51,15 +51,25 @@ Guzzle client, including clients that SDKs create. This fork adds:
   `Client::removeGlobalMiddleware()` manage named middleware that wraps the
   transfers of every client in the process. See
   [Global Middleware](docs/middleware.md#global-middleware).
+- **Request preparation.** The client adds missing default headers without
+  rebuilding existing headers. The body middleware does the same unless it needs
+  to restore a missing `Host` header from the URI. Logs may show distinct header
+  names in a different order. Values for the same header keep their order.
 - **More idle cURL handles.** `CurlHandler` keeps up to 256 idle easy handles by
   default instead of 3. Coroutines overlap synchronous requests on one handler,
   and each easy handle has its own connection cache, so with 3 most concurrent
   requests would open new connections. `CurlMultiHandler` keeps its default of
   50. See [Idle cURL Handles](docs/handlers.md#idle-curl-handles).
 - **Fixes not in upstream.** Setting a cookie the jar already holds also removes
-  stored cookies that were changed into duplicates of it. Response header
-  parsing, request URI building and IDN conversion keep their header and URI
-  arguments out of exception traces, as these can carry credentials.
+  stored cookies that were changed into duplicates of it. `Pool::batch()` keeps
+  results in request order even when the keys sort differently. The cURL multi
+  handler starts ready requests before sleeping for delayed requests, so a
+  response can cancel a delayed request before it is sent. The stream handler
+  keeps `on_stats` failures local to each transfer so nested requests cannot
+  trigger a second callback or leave an exception on the shared handler.
+  Response header parsing, request URI building and IDN conversion keep their
+  header and URI arguments out of exception traces, as these can carry
+  credentials.
 
 > [!IMPORTANT]
 > This fork keeps upstream's public API. Once installed, it replaces
