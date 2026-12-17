@@ -70,6 +70,16 @@ final class StreamHandler
         'Failed to enable crypto',
     ];
 
+    // The connect() errors after which the next address is tried.
+    private const ADDRESS_ERRORS = [
+        'Connection refused',
+        'No connection could be made because the target machine actively refused it',
+        'Network is unreachable',
+        'No route to host',
+        'Host is unreachable',
+        'Host is down',
+    ];
+
     private const CONNECT_TIMEOUT_ERRORS = [
         'Connection timed out',
         'Operation timed out',
@@ -279,8 +289,7 @@ final class StreamHandler
             }
 
             if (!$e instanceof TransferException && !$e instanceof CanceledException) {
-                $message = $e->getMessage();
-                $e = self::createStreamFailureException($message, $request, $e, []);
+                $e = new RequestException($e->getMessage(), $request, 0, $e);
             }
             $this->invokeStats($options, $request, $startTime, null, $e);
 
@@ -304,6 +313,27 @@ final class StreamHandler
     {
         foreach (self::CONNECTION_ERRORS as $connectionError) {
             if (Psr7\Utils::caselessContains($message, $connectionError)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function isAddressError(string $message): bool
+    {
+        // Reported on its own, the connect failed and nothing was sent.
+        if (\substr_count($message, '[message]') !== 1) {
+            return false;
+        }
+
+        // PHP 8.5 and older quote the URL in front of the reason, and the file
+        // path follows it.
+        $reason = \substr($message, (int) \strrpos($message, 'open stream: '));
+        $reason = (string) \strstr($reason, '; [file] ', true);
+
+        foreach (self::ADDRESS_ERRORS as $addressError) {
+            if (Psr7\Utils::caselessContains($reason, $addressError)) {
                 return true;
             }
         }
@@ -430,6 +460,9 @@ final class StreamHandler
         try {
             [$ver, $status, $reason, $headers] = HeaderProcessor::parseHeaders($hdrs);
         } catch (\Throwable $e) {
+            // The exception's trace would keep the connection open.
+            \fclose($stream);
+
             return $this->rejectResponseCreation($options, $request, $startTime, $e, $onStatsException);
         }
 
@@ -453,42 +486,62 @@ final class StreamHandler
             $headers = self::removeChunkedTransferCoding($headers);
         }
 
-        $streamFactory = self::requireStreamFactory($options[RequestOptions::STREAM_FACTORY] ?? new Psr7\HttpFactory());
-        $responseFactory = self::requireResponseFactory($options[RequestOptions::RESPONSE_FACTORY] ?? new Psr7\HttpFactory());
-
-        // Wrap the transport resource with the configured stream factory, and
-        // decorate buffered transfers with the deadline source before framing
-        // and optional content decoding layer on top, so every read that pulls
-        // from the transport observes the deadline.
+        // Hypervel closes the raw transport before ownership transfers to the
+        // stream factory and closes the wrapped stream if later setup fails.
         $resource = $stream;
-        $stream = $streamFactory->createStreamFromResource($stream);
-        if ($framingFailure === null && $deadline !== null && empty($options['stream'])) {
-            $stream = self::createDeadlineSource($stream, $resource, $deadline, $options);
-        } elseif (\get_class($stream) === Psr7\Stream::class) {
-            // Only the stock stream's read is known to be a single blocking
-            // read of the transport.
-            $stream = new CancelableTransportStream($stream, $cancellation);
-        }
-        if ($chunked || !empty($options['stream'])) {
-            $stream = new TransportStream($stream, $offset);
-        }
-        if ($chunked) {
-            $stream = new ChunkedBodyStream($stream);
-        } elseif (!empty($options['stream'])) {
-            $length = HeaderProcessor::contentLengthToInt($declaredLength);
-            if ($length !== null) {
-                $stream = new DeclaredLengthStream($stream, $length);
+        $transport = null;
+
+        try {
+            $streamFactory = self::requireStreamFactory($options[RequestOptions::STREAM_FACTORY] ?? new Psr7\HttpFactory());
+            $responseFactory = self::requireResponseFactory($options[RequestOptions::RESPONSE_FACTORY] ?? new Psr7\HttpFactory());
+
+            // Wrap the transport resource with the configured stream factory, and
+            // decorate buffered transfers with the deadline source before framing
+            // and optional content decoding layer on top, so every read that pulls
+            // from the transport observes the deadline.
+            $stream = $streamFactory->createStreamFromResource($resource);
+            $transport = $stream;
+            if ($framingFailure === null && $deadline !== null && empty($options['stream'])) {
+                $stream = self::createDeadlineSource($stream, $resource, $deadline, $options);
+            } elseif (\get_class($stream) === Psr7\Stream::class) {
+                // Only the stock stream's read is known to be a single blocking
+                // read of the transport.
+                $stream = new CancelableTransportStream($stream, $cancellation);
             }
-        }
+            if ($chunked || !empty($options['stream'])) {
+                $stream = new TransportStream($stream, $offset);
+            }
+            if ($chunked) {
+                $stream = new ChunkedBodyStream($stream);
+            } elseif (!empty($options['stream'])) {
+                $length = HeaderProcessor::contentLengthToInt($declaredLength);
+                if ($length !== null) {
+                    $stream = new DeclaredLengthStream($stream, $length);
+                }
+            }
 
-        $encodedBody = null;
-        if ($framingFailure === null) {
-            [$stream, $headers, $encodedBody] = self::checkDecode($options, $headers, $stream, $declaredLength);
-        }
+            $encodedBody = null;
+            if ($framingFailure === null) {
+                [$stream, $headers, $encodedBody] = self::checkDecode($options, $headers, $stream, $declaredLength);
+            }
 
-        $sink = $framingFailure !== null || !$canHaveBody
-            ? $streamFactory->createStream('')
-            : $this->createSink($stream, $options);
+            $sink = $framingFailure !== null || !$canHaveBody
+                ? $streamFactory->createStream('')
+                : $this->createSink($stream, $options);
+        } catch (\Throwable $e) {
+            if ($transport !== null) {
+                try {
+                    $transport->close();
+                } catch (\Exception $closeFailure) {
+                    // Best-effort release; a failing transport close must not
+                    // mask the setup failure.
+                }
+            } elseif (\is_resource($resource)) {
+                \fclose($resource);
+            }
+
+            throw $e;
+        }
 
         try {
             $response = $responseFactory->createResponse($status, $reason ?? '')->withProtocolVersion($ver);
@@ -497,6 +550,13 @@ final class StreamHandler
             }
             $response = $response->withBody($sink);
         } catch (\Throwable $e) {
+            try {
+                $stream->close();
+            } catch (\Exception $closeFailure) {
+                // Best-effort release; a failing transport close must not
+                // mask the rejection.
+            }
+
             return $this->rejectResponseCreation($options, $request, $startTime, $e, $onStatsException);
         }
 
@@ -541,6 +601,18 @@ final class StreamHandler
             try {
                 $options['on_headers']($response, $request);
             } catch (\Throwable $e) {
+                try {
+                    $stream->close();
+                } catch (\Exception $closeFailure) {
+                    // Best-effort release; a failing transport close must
+                    // not mask the callback failure.
+                }
+
+                // A streamed body is the transport and can no longer be read.
+                if ($sink === $stream) {
+                    $response = $response->withBody($streamFactory->createStream(''));
+                }
+
                 $reason = $e instanceof CanceledException
                     ? $e
                     : new ResponseException('An error was encountered during the on_headers event', $request, $response, $e);
@@ -570,6 +642,20 @@ final class StreamHandler
             try {
                 $this->drain($request, $response, $stream, $sink, $stockSink, $declaredLength, $encodedBody);
             } catch (ResponseException|CanceledException $e) {
+                if ($e instanceof ResponseException) {
+                    // PSR-7 wraps what a read throws.
+                    for ($previous = $e->getPrevious(); $previous !== null; $previous = $previous->getPrevious()) {
+                        if ($previous instanceof ProgressCallbackException) {
+                            $callbackFailure = $previous->getPrevious();
+                            $e = $callbackFailure instanceof CanceledException
+                                ? $callbackFailure
+                                : new ResponseException('An error was encountered during the progress event', $request, $response, $callbackFailure);
+
+                            break;
+                        }
+                    }
+                }
+
                 $this->invokeStats($options, $request, $startTime, $response, $e, $onStatsException);
 
                 /** @var PromiseInterface<ResponseInterface, mixed> */
@@ -726,31 +812,40 @@ final class StreamHandler
     ): array {
         $encodedBody = null;
 
-        // Automatically decode responses when instructed.
+        // Automatically decode responses when instructed. Hypervel inspects
+        // every Content-Encoding value across all header casings so stacked
+        // codings are preserved intact rather than partially decoded and
+        // stripped.
         if (isset($options['decode_content']) && $options['decode_content'] !== false) {
-            $normalizedKeys = HeaderProcessor::normalizeHeaderKeys($headers);
-            if (isset($normalizedKeys['content-encoding'])) {
-                $encoding = $headers[$normalizedKeys['content-encoding']];
-                $contentCoding = Psr7\Utils::asciiToLower($encoding[0]);
-                if ($contentCoding === 'gzip' || $contentCoding === 'deflate') {
-                    if (empty($options['stream']) && $declaredLength !== null && $declaredLength !== '0') {
-                        $encodedBody = new EncodedBodyStream($stream, $declaredLength);
-                        $stream = $encodedBody;
+            $codings = [];
+            foreach ($headers as $name => $values) {
+                if (!Psr7\Utils::caselessEquals((string) $name, 'Content-Encoding')) {
+                    continue;
+                }
+
+                foreach ($values as $value) {
+                    $coding = Psr7\Utils::asciiToLower($value);
+                    if ($coding !== 'identity') {
+                        $codings[] = $coding;
                     }
+                }
+            }
 
-                    $stream = new InflateBodyStream($stream, $contentCoding === 'deflate');
-                    $headers['x-encoded-content-encoding'] = $headers[$normalizedKeys['content-encoding']];
+            if (\count($codings) === 1 && ($codings[0] === 'gzip' || $codings[0] === 'x-gzip' || $codings[0] === 'deflate')) {
+                if (empty($options['stream']) && $declaredLength !== null && $declaredLength !== '0') {
+                    $encodedBody = new EncodedBodyStream($stream, $declaredLength);
+                    $stream = $encodedBody;
+                }
 
-                    // Remove content-encoding header
-                    unset($headers[$normalizedKeys['content-encoding']]);
+                $stream = new InflateBodyStream($stream, $codings[0] === 'deflate');
+                $headers['x-encoded-content-encoding'] = HeaderProcessor::removeHeader('Content-Encoding', $headers);
 
-                    // The decoded length cannot be known without inflating the
-                    // stream, so keep the original length for inspection and
-                    // drop the now-unknown Content-Length header.
-                    $encodedContentLength = HeaderProcessor::removeHeader('Content-Length', $headers);
-                    if ($encodedContentLength !== []) {
-                        $headers['x-encoded-content-length'] = $encodedContentLength;
-                    }
+                // The decoded length cannot be known without inflating the
+                // stream, so keep the original length for inspection and
+                // drop the now-unknown Content-Length header.
+                $encodedContentLength = HeaderProcessor::removeHeader('Content-Length', $headers);
+                if ($encodedContentLength !== []) {
+                    $headers['x-encoded-content-length'] = $encodedContentLength;
                 }
             }
         }
@@ -976,18 +1071,6 @@ final class StreamHandler
         #[\SensitiveParameter]
         array &$headers
     ) {
-        // Report a stream-open failure against the request passed here, not the
-        // Connection: close clone built for the wire.
-        $callerRequest = $request;
-
-        // HTTP/1.1 streams using the PHP stream wrapper require a
-        // Connection: close header
-        if ($request->getProtocolVersion() === '1.1'
-            && !$request->hasHeader('Connection')
-        ) {
-            $request = $request->withHeader('Connection', 'close');
-        }
-
         // Ensure SSL is verified by default
         if (!isset($options['verify'])) {
             $options['verify'] = true;
@@ -1011,13 +1094,15 @@ final class StreamHandler
 
         self::assertTlsVersionRangeForOptions($request, $options);
 
-        $this->applyHandlerOptions($request, $context, $options, $params);
+        $wrapProgressFailures = true;
+        $this->applyHandlerOptions($request, $context, $options, $params, $wrapProgressFailures);
 
         // Resolve the proxy unconditionally (option first, then environment),
         // so an env-configured proxy applies even when no proxy option is set.
         $this->applyProxy($request, $context, $options['proxy'] ?? null);
+        $this->applyProxyTls($request, $context, $options);
 
-        self::rejectCryptoGroups($callerRequest, $options);
+        self::rejectCryptoGroups($request, $options);
 
         if (isset($options['stream_context'])) {
             $streamContext = $options['stream_context'];
@@ -1039,31 +1124,106 @@ final class StreamHandler
 
         $commitTlsSessions = $this->applyTlsSessionResumption($request, $context, $customSslContext);
 
-        // The context timeout governs connecting and the header-phase packet
-        // gaps: the idle timeout, tightened to the deadline when that is
-        // lower; -1 disables it so default_socket_timeout is never consulted.
-        if ($timeout > 0 && ($idleTimeout <= 0 || $timeout < $idleTimeout)) {
-            $context['http']['timeout'] = $timeout / 1000;
-        } elseif ($idleTimeout > 0) {
-            $context['http']['timeout'] = $idleTimeout / 1000;
-        } else {
-            $context['http']['timeout'] = -1;
+        // With "request_fulluri" PHP sends the URI as it is given.
+        $uri = $this->resolveHost($request)->withUserInfo('');
+
+        // PHP connects to the proxy when there is one.
+        $matched = \preg_match('~^(.+://)(\[.+\]|[^:/]+)(.*)$~D', $context['http']['proxy'] ?? '', $match);
+        if ($matched === false) {
+            throw new \RuntimeException('Unable to read the proxy host: '.\preg_last_error_msg());
         }
+        $proxy = $matched === 1 ? $match : null;
+        // Without sockets only DNS could be asked, which does not know a proxy
+        // named in the hosts file.
+        $resolveHost = $proxy[2] ?? $uri->getHost();
+        $addresses = $proxy !== null && 'v6' === ($options['force_ip_resolve'] ?? null) && !\function_exists('socket_addrinfo_lookup')
+            ? []
+            : self::resolveAddresses($request, $options, $resolveHost, $timeout, $deadline);
 
-        $streamErrorCodes = [];
-        $captureStreamErrors = true;
-        $this->addStructuredStreamErrorHandler($context, $streamErrorCodes, $captureStreamErrors);
-
-        $uri = $this->resolveHost($request, $options);
-
-        // PHP before 7.4.4 can miss the header and add the URI credentials too.
-        if ($request->getHeader('Authorization') !== []) {
-            $uri = $uri->withUserInfo('');
+        if ($deadline !== null) {
+            $remaining = $deadline - Clock::now();
+            if ($remaining <= 0) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($resolveHost)), $request);
+            }
+            $timeout = \max(1, (int) ($remaining * 1000));
         }
 
         if (isset($params['notification'])) {
             $params['notification'] = $cancellation->wrapNotification($params['notification']);
         }
+
+        while (true) {
+            $address = \array_shift($addresses);
+            if ($address !== null && $proxy !== null) {
+                $context['http']['proxy'] = $proxy[1].$address.$proxy[3];
+                // PHP would check a TLS proxy against the address.
+                if ('https' !== $uri->getScheme()) {
+                    $context['ssl']['peer_name'] = \rtrim($proxy[2], '.');
+                }
+            } elseif ($address !== null) {
+                $uri = $uri->withHost($address);
+            }
+
+            $resource = $this->openStream($request, $uri, $context, $params, $cancellation, $idleTimeout, $timeout, $deadline, $headers, $addresses !== []);
+            if ($resource !== null) {
+                break;
+            }
+
+            // Like PHP's own loop, the next address gets what is left.
+            if ($deadline !== null) {
+                $timeout = \max(1, (int) (($deadline - Clock::now()) * 1000));
+            }
+        }
+
+        // The caller reads a streamed body and gets what the callback throws.
+        $wrapProgressFailures = empty($options['stream']);
+
+        if ($commitTlsSessions !== null) {
+            $commitTlsSessions();
+        }
+
+        return $resource;
+    }
+
+    /**
+     * Opens the stream and reads the response headers. Returns null when PHP
+     * could not connect and another address is left to try.
+     *
+     * @param string[] $headers
+     *
+     * @return resource|null
+     */
+    private function openStream(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        #[\SensitiveParameter]
+        UriInterface $uri,
+        #[\SensitiveParameter]
+        array $context,
+        array $params,
+        StreamCancellation $cancellation,
+        int $idleTimeout,
+        int $timeout,
+        ?float &$deadline,
+        #[\SensitiveParameter]
+        array &$headers,
+        bool $hasNextAddress
+    ) {
+        // The context timeout governs connecting and the header-phase packet
+        // gaps: the idle timeout, tightened to the deadline when that is
+        // lower. It is always set so default_socket_timeout is never consulted.
+        if ($timeout > 0 && ($idleTimeout <= 0 || $timeout < $idleTimeout)) {
+            $context['http']['timeout'] = $timeout / 1000;
+        } elseif ($idleTimeout > 0) {
+            $context['http']['timeout'] = $idleTimeout / 1000;
+        } else {
+            // PHP only tries one address with -1, but Windows limits the value.
+            $context['http']['timeout'] = \PHP_OS_FAMILY === 'Windows' ? -1 : 31536000;
+        }
+
+        $streamErrorCodes = [];
+        $captureStreamErrors = true;
+        $this->addStructuredStreamErrorHandler($context, $streamErrorCodes, $captureStreamErrors);
 
         $contextResource = $this->createResource(
             static function () use ($context, $params) {
@@ -1071,9 +1231,11 @@ final class StreamHandler
             }
         );
 
+        $failedToOpen = false;
+
         try {
-            $resource = $this->createResource(function () use ($uri, $contextResource, $idleTimeout, $timeout, $cancellation, &$deadline, &$headers, $callerRequest) {
-                $deadline = $timeout > 0 ? Clock::now() + $timeout / 1000 : null;
+            $resource = $this->createResource(function () use ($uri, $contextResource, $idleTimeout, $timeout, $cancellation, &$deadline, &$headers, $request, &$failedToOpen) {
+                $deadline ??= $timeout > 0 ? Clock::now() + $timeout / 1000 : null;
 
                 // Blank the from ini setting for the transfer so ambient
                 // configuration cannot leak into a From header; the wrapper
@@ -1102,6 +1264,8 @@ final class StreamHandler
                         throw new CanceledException('Opening the stream was canceled.');
                     }
 
+                    $failedToOpen = true;
+
                     return false;
                 }
 
@@ -1112,12 +1276,12 @@ final class StreamHandler
                         throw new CanceledException('Opening the stream was canceled.');
                     }
 
-                    throw new NetworkException('The connection closed before a complete response header block was received', $callerRequest);
+                    throw new NetworkException('The connection closed before a complete response header block was received', $request);
                 }
 
                 // Any further header blocks are read under the context timeout.
                 try {
-                    $headers = self::readResponseHeaders($callerRequest, $resource, $deadline, $cancellation);
+                    $headers = self::readResponseHeaders($request, $resource, $deadline, $cancellation);
                 } catch (\Throwable $e) {
                     // The exception's trace would keep the connection open.
                     \fclose($resource);
@@ -1137,11 +1301,14 @@ final class StreamHandler
 
                 return $resource;
             }, $uri);
+        } catch (ProgressCallbackException $e) {
+            $callbackFailure = $e->getPrevious();
+            if ($callbackFailure instanceof CanceledException) {
+                throw $callbackFailure;
+            }
+
+            throw new RequestException('An error was encountered during the progress event', $request, 0, $callbackFailure);
         } catch (TransferException $e) {
-            // Notification callbacks run during fopen(); an exception a
-            // callback throws is already a fully-formed transfer failure for
-            // its own request, so it passes through unchanged instead of
-            // being reclassified against this request.
             throw $e;
         } catch (\RuntimeException $e) {
             // PHP does not say why no response came, so only the deadline can
@@ -1151,16 +1318,18 @@ final class StreamHandler
                 && $deadline !== null
                 && Clock::now() >= $deadline - self::TIMER_SLACK_MS / 1000
             ) {
-                throw new NetworkTimeoutException('Timed out while receiving the response headers', $callerRequest, $e);
+                throw new NetworkTimeoutException('Timed out while receiving the response headers', $request, $e);
             }
 
-            throw self::createStreamFailureException($e->getMessage(), $callerRequest, $e, $streamErrorCodes);
+            // What a callback throws during the open is not a failed connect, and
+            // no address is tried past the deadline.
+            if ($hasNextAddress && $failedToOpen && self::isAddressError($e->getMessage()) && ($deadline === null || Clock::now() < $deadline)) {
+                return null;
+            }
+
+            throw self::createStreamFailureException($e->getMessage(), $request, $e, $streamErrorCodes);
         } finally {
             $captureStreamErrors = false;
-        }
-
-        if ($commitTlsSessions !== null) {
-            $commitTlsSessions();
         }
 
         return $resource;
@@ -1318,7 +1487,8 @@ final class StreamHandler
         array &$context,
         #[\SensitiveParameter]
         array $options,
-        array &$params
+        array &$params,
+        bool &$wrapProgressFailures
     ): void {
         foreach ($options as $key => $value) {
             if ($key === 'crypto_method') {
@@ -1336,7 +1506,7 @@ final class StreamHandler
             } elseif ($key === 'ssl_key_type') {
                 $this->applySslKeyTypeOption($value);
             } elseif ($key === 'progress') {
-                $this->applyProgressOption($value, $params);
+                $this->applyProgressOption($value, $params, $wrapProgressFailures);
             } elseif ($key === 'debug') {
                 $this->applyDebugOption($request, $value, $params);
             }
@@ -1345,9 +1515,7 @@ final class StreamHandler
 
     private function resolveHost(
         #[\SensitiveParameter]
-        RequestInterface $request,
-        #[\SensitiveParameter]
-        array $options
+        RequestInterface $request
     ): UriInterface {
         $uri = $request->getUri();
 
@@ -1361,32 +1529,122 @@ final class StreamHandler
         $canonicalHost = self::canonicalConnectionHost($host);
         if ($canonicalHost !== $host) {
             $uri = $uri->withHost($canonicalHost);
-            $host = $canonicalHost;
-        }
-
-        $hostForIpCheck = \str_starts_with($host, '[') && \str_ends_with($host, ']')
-            ? \substr($host, 1, -1)
-            : $host;
-        if (isset($options['force_ip_resolve']) && !\filter_var($hostForIpCheck, \FILTER_VALIDATE_IP)) {
-            if ('v4' === $options['force_ip_resolve']) {
-                $records = \dns_get_record($uri->getHost(), \DNS_A);
-                if (false === $records || !isset($records[0]['ip'])) {
-                    throw new ConnectException(\sprintf("Could not resolve IPv4 address for host '%s'", Psr7\DiagnosticValue::escape($uri->getHost())), $request);
-                }
-
-                return $uri->withHost($records[0]['ip']);
-            }
-            if ('v6' === $options['force_ip_resolve']) {
-                $records = \dns_get_record($uri->getHost(), \DNS_AAAA);
-                if (false === $records || !isset($records[0]['ipv6'])) {
-                    throw new ConnectException(\sprintf("Could not resolve IPv6 address for host '%s'", Psr7\DiagnosticValue::escape($uri->getHost())), $request);
-                }
-
-                return $uri->withHost('['.$records[0]['ipv6'].']');
-            }
         }
 
         return $uri;
+    }
+
+    /**
+     * Returns the addresses the system resolver has for the host in the family
+     * the "force_ip_resolve" option names, and none when no family is forced
+     * or the host is an IP address.
+     *
+     * @return string[]
+     */
+    private static function resolveAddresses(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        #[\SensitiveParameter]
+        array $options,
+        string $host,
+        int $timeout = 0,
+        ?float &$deadline = null
+    ): array {
+        $hostForIpCheck = \str_starts_with($host, '[') && \str_ends_with($host, ']')
+            ? \substr($host, 1, -1)
+            : self::canonicalConnectionHost($host);
+        if (!isset($options['force_ip_resolve']) || \filter_var($hostForIpCheck, \FILTER_VALIDATE_IP)) {
+            return [];
+        }
+
+        if ('v4' !== $options['force_ip_resolve'] && 'v6' !== $options['force_ip_resolve']) {
+            return [];
+        }
+
+        if ($timeout > 0) {
+            $deadline = Clock::now() + $timeout / 1000;
+        }
+        $lookupTimeout = $timeout > 0 ? $timeout / 1000 : -1.0;
+
+        // Hypervel resolves system-resolver lookups through Swoole inside
+        // coroutines so IPv6 never blocks the worker on socket_addrinfo_lookup(),
+        // canceled lookups report CanceledException, and positive timeouts bound
+        // forced resolution.
+        if ('v4' === $options['force_ip_resolve']) {
+            $addresses = \Swoole\Coroutine::getCid() > 0
+                ? self::resolveAddressesInCoroutine($request, $host, \AF_INET, $lookupTimeout)
+                : (new Psr7\ErrorScope())->run(static function () use ($host) {
+                    return gethostbynamel($host);
+                });
+            if (!$addresses) {
+                if ($deadline !== null && Clock::now() >= $deadline) {
+                    throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+                }
+
+                throw new ConnectException(\sprintf("Could not resolve IPv4 address for host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+            }
+
+            return $addresses;
+        }
+
+        $addresses = [];
+        if (\function_exists('socket_addrinfo_lookup')) {
+            if (\Swoole\Coroutine::getCid() > 0) {
+                foreach (self::resolveAddressesInCoroutine($request, $host, \AF_INET6, $lookupTimeout) as $address) {
+                    $addresses[] = '['.$address.']';
+                }
+            } else {
+                // PHP 7.4 does not accept null for the service.
+                foreach (\socket_addrinfo_lookup($host, '0', ['ai_family' => \AF_INET6, 'ai_socktype' => \SOCK_STREAM]) ?: [] as $info) {
+                    $addresses[] = '['.\socket_addrinfo_explain($info)['ai_addr']['sin6_addr'].']';
+                }
+            }
+        } else {
+            $records = (new Psr7\ErrorScope())->run(static function () use ($host) {
+                return \dns_get_record($host, \DNS_AAAA);
+            });
+            foreach ($records ?: [] as $record) {
+                if (isset($record['ipv6'])) {
+                    $addresses[] = '['.$record['ipv6'].']';
+                }
+            }
+        }
+        if ($addresses === []) {
+            if ($deadline !== null && Clock::now() >= $deadline) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+            }
+
+            throw new ConnectException(\sprintf("Could not resolve IPv6 address for host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+        }
+
+        return $addresses;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function resolveAddressesInCoroutine(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        string $host,
+        int $family,
+        float $timeout
+    ): array {
+        \swoole_clear_error();
+        $addresses = \Swoole\Coroutine\System::getaddrinfo($host, $family, \SOCK_STREAM, \STREAM_IPPROTO_TCP, '', $timeout);
+        if (!$addresses) {
+            if (CoroutineCancellation::interrupted(\SWOOLE_ERROR_CO_CANCELED)) {
+                throw new CanceledException('Resolving the host was canceled.');
+            }
+
+            if ($timeout > 0 && \swoole_last_error() === \SWOOLE_ERROR_CO_TIMEDOUT) {
+                throw new ConnectTimeoutException(\sprintf("Timed out resolving host '%s'", Psr7\DiagnosticValue::escape($host)), $request);
+            }
+
+            return [];
+        }
+
+        return $addresses;
     }
 
     /**
@@ -1631,6 +1889,18 @@ final class StreamHandler
             }
         }
 
+        $userInfo = $request->getUri()->getUserInfo();
+        if ($userInfo !== '' && !$request->hasHeader('Authorization')) {
+            $credentials = \strpos($userInfo, ':') === false ? $userInfo.':' : $userInfo;
+            $headers .= 'Authorization: Basic '.\base64_encode(\rawurldecode($credentials))."\r\n";
+        }
+
+        // HTTP/1.1 streams using the PHP stream wrapper require a
+        // Connection: close header
+        if ($request->getProtocolVersion() === '1.1' && !$request->hasHeader('Connection')) {
+            $headers .= "Connection: close\r\n";
+        }
+
         $context = [
             'http' => [
                 'auto_decode' => false,
@@ -1640,10 +1910,19 @@ final class StreamHandler
                 'ignore_errors' => true,
                 'follow_location' => 0,
             ],
-            'ssl' => [
-                'peer_name' => self::canonicalConnectionHost($request->getUri()->getHost()),
-            ],
+            'ssl' => [],
         ];
+
+        // An "http" request has no TLS peer but a proxy, which PHP checks
+        // against the proxy's own host name.
+        if ('https' === $request->getUri()->getScheme()) {
+            $host = self::canonicalConnectionHost($request->getUri()->getHost());
+            // PHP takes an IPv6 peer name without brackets.
+            if (\str_starts_with($host, '[') && \str_ends_with($host, ']') && \filter_var(\substr($host, 1, -1), \FILTER_VALIDATE_IP, \FILTER_FLAG_IPV6)) {
+                $host = \substr($host, 1, -1);
+            }
+            $context['ssl']['peer_name'] = $host;
+        }
 
         // An empty context user_agent stops the HTTP stream wrapper from
         // appending a User-Agent header from the user_agent ini setting, so a
@@ -1854,7 +2133,7 @@ final class StreamHandler
                 'max_proto_version' => 'the "crypto_method_max" request option',
                 'min_proto_version' => 'the "crypto_method" request option',
                 'passphrase' => 'the "cert" or "ssl_key" request option',
-                'peer_name' => 'the request URI',
+                'peer_name' => 'the request URI or the "proxy" request option',
                 'verify_peer' => 'the "verify" request option',
                 'verify_peer_name' => 'the "verify" request option',
             ],
@@ -1972,6 +2251,11 @@ final class StreamHandler
             throw new InvalidArgumentException(\sprintf('The "%s" proxy scheme is not supported by the stream handler.', Psr7\DiagnosticValue::escape($scheme)));
         }
 
+        // PHP reads the credentials of a raw transport as its host and port.
+        if ($scheme !== 'http' && \strpos($proxyUri, '@') !== false) {
+            throw new InvalidArgumentException(\sprintf('The "%s" proxy transport does not support credentials in the proxy URL.', Psr7\DiagnosticValue::escape($scheme)));
+        }
+
         // A recognized SSL/TLS transport may still be absent from this build
         // (tls:// without OpenSSL, tlsv1.3:// on OpenSSL < 1.1.1); that is
         // build-specific, so it is a RequestException, distinct from the caller
@@ -1979,6 +2263,11 @@ final class StreamHandler
         // the SSL/TLS family reaches the stream_get_transports() lookup.
         if (!\in_array($scheme, ['http', 'tcp'], true) && !\in_array($scheme, \stream_get_transports(), true)) {
             throw new RequestException(\sprintf('The "%s" proxy transport is not available in this PHP build.', Psr7\DiagnosticValue::escape($scheme)), $request);
+        }
+
+        // PHP cannot tunnel through a TLS proxy.
+        if ('https' === $request->getUri()->getScheme() && !\in_array($scheme, ['http', 'tcp'], true)) {
+            throw new RequestException(\sprintf('HTTPS requests through the "%s" proxy transport are not supported by the stream handler.', Psr7\DiagnosticValue::escape($scheme)), $request);
         }
 
         $parsed = $this->parseProxy($proxyUri, $scheme);
@@ -2004,6 +2293,38 @@ final class StreamHandler
     }
 
     /**
+     * PHP has one TLS configuration for a request, which an "http" request uses
+     * for the connection to a TLS proxy.
+     */
+    private function applyProxyTls(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        #[\SensitiveParameter]
+        array &$context,
+        #[\SensitiveParameter]
+        array $options
+    ): void {
+        if (!isset($options['proxy_tls'])) {
+            return;
+        }
+
+        $proxyTls = ProxyTls::normalize($options['proxy_tls']);
+
+        $proxy = $context['http']['proxy'] ?? null;
+        if (
+            !\array_key_exists('verify', $proxyTls)
+            || 'https' === $request->getUri()->getScheme()
+            || !\is_string($proxy)
+            || ProxyOptions::proxyScheme($proxy) === 'tcp'
+        ) {
+            return;
+        }
+
+        unset($context['ssl']['cafile'], $context['ssl']['capath']);
+        $this->applyVerifyOption($context, $proxyTls['verify']);
+    }
+
+    /**
      * Whether the scheme is a TCP-family transport name that can carry HTTP
      * for a proxy (tcp, ssl, tls, tlsv1.*), regardless of build support.
      */
@@ -2017,14 +2338,18 @@ final class StreamHandler
      * Parses the given proxy URL to make it compatible with the format PHP's
      * stream context expects.
      */
-    private function parseProxy(string $url, string $scheme): array
-    {
+    private function parseProxy(
+        #[\SensitiveParameter]
+        string $url,
+        string $scheme
+    ): array {
         // applyProxy() has already validated the scheme, so only an http
         // proxy needs translating to the tcp:// form the wrapper expects; a
         // port-less proxy defaults to 1080 to match libcurl's HTTP default.
         if ($scheme !== 'http') {
+            // PHP looks a transport up by its lower-case name.
             return [
-                'proxy' => $url,
+                'proxy' => $scheme.\substr($url, \strlen($scheme)),
                 'auth' => null,
             ];
         }
@@ -2043,10 +2368,8 @@ final class StreamHandler
             ];
         }
 
-        return [
-            'proxy' => $url,
-            'auth' => null,
-        ];
+        // parse_url() refuses a port of more than five characters.
+        throw new InvalidArgumentException('Invalid proxy URL.');
     }
 
     /**
@@ -2138,7 +2461,7 @@ final class StreamHandler
         }
 
         if (\is_string($value)) {
-            $context['ssl']['cafile'] = $value;
+            $context['ssl'][\is_dir($value) ? 'capath' : 'cafile'] = $value;
             if (!\file_exists($value)) {
                 throw new \RuntimeException(\sprintf('SSL CA bundle not found: %s', Psr7\DiagnosticValue::escape($value)));
             }
@@ -2208,7 +2531,7 @@ final class StreamHandler
     /**
      * @param mixed $value as passed via Request transfer options.
      */
-    private function applyProgressOption($value, array &$params): void
+    private function applyProgressOption($value, array &$params, bool &$wrapProgressFailures): void
     {
         if (!\is_callable($value)) {
             throw new InvalidArgumentException('progress client option must be callable');
@@ -2216,16 +2539,18 @@ final class StreamHandler
 
         self::addNotification(
             $params,
-            static function ($code, $a, $b, $c, $transferred, $total) use ($value): void {
+            static function ($code, $a, $b, $c, $transferred, $total) use ($value, &$wrapProgressFailures): void {
                 if ($code == \STREAM_NOTIFY_PROGRESS) {
-                    // The upload progress cannot be determined. Use 0 for cURL compatibility:
-                    // https://curl.se/libcurl/c/CURLOPT_PROGRESSFUNCTION.html
-                    $value(
-                        TransferByteCounter::progressValueToInt($total),
-                        TransferByteCounter::progressValueToInt($transferred),
-                        0,
-                        0
-                    );
+                    $total = TransferByteCounter::progressValueToInt($total);
+                    $transferred = TransferByteCounter::progressValueToInt($transferred);
+
+                    try {
+                        // The upload progress cannot be determined. Use 0 for cURL compatibility:
+                        // https://curl.se/libcurl/c/CURLOPT_PROGRESSFUNCTION.html
+                        $value($total, $transferred, 0, 0);
+                    } catch (\Exception $e) {
+                        throw $wrapProgressFailures ? new ProgressCallbackException($e) : $e;
+                    }
                 }
             }
         );
@@ -2240,7 +2565,7 @@ final class StreamHandler
         $value,
         array &$params
     ): void {
-        if ($value === false) {
+        if (!$value) {
             return;
         }
 

@@ -146,4 +146,15 @@ namespace GuzzleHttp\Handler {
             return \curl_share_init_persistent($share_options);
         }
     }
+
+    function gethostbynamel(string $hostname)
+    {
+        if (isset($_SERVER['gethostbynamel']) && \array_key_exists($hostname, $_SERVER['gethostbynamel'])) {
+            $entry = $_SERVER['gethostbynamel'][$hostname];
+
+            return \is_callable($entry) ? $entry($hostname) : $entry;
+        }
+
+        return \gethostbynamel($hostname);
+    }
 }

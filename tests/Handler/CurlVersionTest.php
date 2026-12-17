@@ -468,6 +468,24 @@ class CurlVersionTest extends TestCase
         self::assertTrue(CurlVersion::supportsConnectionSharing());
     }
 
+    public function testSupportsPathAsIsReplayUsesMinimumVersion(): void
+    {
+        self::setVersionInfo([
+            'version' => '7.83.1',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsPathAsIsReplay());
+
+        self::setVersionInfo([
+            'version' => '7.84.0',
+            'features' => 0,
+        ]);
+        self::assertTrue(CurlVersion::supportsPathAsIsReplay());
+
+        self::setVersionInfo(false);
+        self::assertFalse(CurlVersion::supportsPathAsIsReplay());
+    }
+
     public function testSupportsSslOptionsReuseMatchingUsesMinimumVersion(): void
     {
         self::setVersionInfo([
@@ -484,6 +502,24 @@ class CurlVersionTest extends TestCase
 
         self::setVersionInfo(false);
         self::assertFalse(CurlVersion::supportsSslOptionsReuseMatching());
+    }
+
+    public function testSupportsProxyTlsReuseMatchingUsesMinimumVersion(): void
+    {
+        self::setVersionInfo([
+            'version' => '8.4.0',
+            'features' => 0,
+        ]);
+        self::assertFalse(CurlVersion::supportsProxyTlsReuseMatching());
+
+        self::setVersionInfo([
+            'version' => '8.5.0',
+            'features' => 0,
+        ]);
+        self::assertTrue(CurlVersion::supportsProxyTlsReuseMatching());
+
+        self::setVersionInfo(false);
+        self::assertFalse(CurlVersion::supportsProxyTlsReuseMatching());
     }
 
     public function testSupportsProxyCredentialAwareConnectionReuseUsesSafeVersion(): void

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 env:
-  COMPOSER_ROOT_VERSION: 8.7.x-dev
+  COMPOSER_ROOT_VERSION: 8.8.x-dev
 
 jobs:
   build-lowest-version:
@@ -19,6 +19,9 @@ jobs:
       image: ghcr.io/hypervel/components-ci:php8.4-swoole6.3.1
 
     steps:
+      - name: Show cURL version
+        run: php --ri curl
+
       - name: Set up Node
         uses: actions/setup-node@v6
         with:
@@ -49,6 +52,9 @@ jobs:
         php: ['8.4', '8.5']
 
     steps:
+      - name: Show cURL version
+        run: php --ri curl
+
       - name: Set up Node
         uses: actions/setup-node@v6
         with:

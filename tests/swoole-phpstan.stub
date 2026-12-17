@@ -1,16 +1,32 @@
 <?php
 
 // PHPStan's bundled Swoole stubs declare these return types as mixed.
-namespace Swoole;
+namespace Swoole {
+    class Coroutine
+    {
+        /** @return int */
+        public static function getCid() {}
 
-class Coroutine
-{
-    /** @return int */
-    public static function getCid() {}
+        /**
+         * @param int $cid
+         * @return \Swoole\Coroutine\Context|null
+         */
+        public static function getContext($cid = 0) {}
+    }
+}
 
-    /**
-     * @param int $cid
-     * @return \Swoole\Coroutine\Context|null
-     */
-    public static function getContext($cid = 0) {}
+namespace Swoole\Coroutine {
+    class System
+    {
+        /**
+         * @param string $domain
+         * @param int $family
+         * @param int $socktype
+         * @param int $protocol
+         * @param string $service
+         * @param float $timeout
+         * @return list<string>|false
+         */
+        public static function getaddrinfo($domain, $family = \AF_INET, $socktype = \SOCK_STREAM, $protocol = \STREAM_IPPROTO_TCP, $service = '', $timeout = -1) {}
+    }
 }

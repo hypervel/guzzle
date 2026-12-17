@@ -23,6 +23,7 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Psr\Http\Message\UriInterface;
+use Swoole\Coroutine\CanceledException;
 
 class AuthMiddlewareTest extends TestCase
 {
@@ -1015,33 +1016,25 @@ class AuthMiddlewareTest extends TestCase
         }
     }
 
-    public function testDigestTemporarySinkUsesConfiguredStreamFactory(): void
+    public function testDigestPreemptiveRejectionDoesNotWriteChallengeBodyToUserSink(): void
     {
-        $sink = \tempnam(\sys_get_temp_dir(), 'guzzle-auth-sink');
-        self::assertIsString($sink);
+        $sink = Psr7\Utils::streamFor('');
 
-        try {
-            $factory = new Psr17SpyFactory();
-            $mock = new MockHandler([
-                new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"'], 'challenge'),
-                new Response(200, [], 'ok'),
-            ]);
-            $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+        $mock = new MockHandler([
+            new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="one", qop="auth"']),
+            new Response(200),
+            new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="two", qop="auth"'], 'challenge'),
+            new Response(200, [], 'ok'),
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
 
-            $response = $client->get('http://example.com', [
-                'auth' => ['a', 'b', 'digest'],
-                'sink' => $sink,
-                'stream_factory' => $factory,
-            ]);
+        $client->get('http://example.com', ['auth' => ['a', 'b', 'digest']]);
+        $client->get('http://example.com', [
+            'auth' => ['a', 'b', 'digest'],
+            'sink' => $sink,
+        ]);
 
-            self::assertSame(200, $response->getStatusCode());
-            self::assertSame(2, $factory->createStreamFromResourceCalls);
-            self::assertSame('ok', \file_get_contents($sink));
-        } finally {
-            if (\file_exists($sink)) {
-                \unlink($sink);
-            }
-        }
+        self::assertSame('ok', (string) $sink);
     }
 
     public function testDigestRestoredResourceSinkDetachesOnClose(): void
@@ -1152,6 +1145,35 @@ class AuthMiddlewareTest extends TestCase
                 \fclose($sink);
             }
         }
+    }
+
+    public function testDigestWritesSinkOnceWhenHandlerForwardsToClientWithDigestAuth(): void
+    {
+        $sink = Psr7\Utils::streamFor('');
+
+        $mock = new MockHandler([
+            new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"'], 'challenge'),
+            new Response(200, [], 'ok'),
+        ]);
+        $inner = new Client([
+            'handler' => self::handlerWithAuth($mock),
+            'auth' => ['a', 'b', 'digest'],
+        ]);
+        $handler = static function (RequestInterface $request, array $options) use ($inner) {
+            unset($options['handler']);
+
+            return $inner->sendAsync($request, $options);
+        };
+        $stack = new HandlerStack($handler);
+        $stack->push(Middleware::auth(), 'auth');
+        $client = new Client(['handler' => $stack]);
+
+        $client->get('http://example.com', [
+            'auth' => ['a', 'b', 'digest'],
+            'sink' => $sink,
+        ]);
+
+        self::assertSame('ok', (string) $sink);
     }
 
     public function testDigestRetriesDoNotReapplyDelay(): void
@@ -1347,6 +1369,127 @@ class AuthMiddlewareTest extends TestCase
             if (\file_exists($sink)) {
                 \unlink($sink);
             }
+        }
+    }
+
+    public function testDigestKeepsSinkOnResponseExceptionWithoutBody(): void
+    {
+        $sink = \tempnam(\sys_get_temp_dir(), 'guzzle-auth-sink');
+        self::assertIsString($sink);
+        \file_put_contents($sink, 'earlier');
+
+        try {
+            $mock = new MockHandler([
+                new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"'], 'challenge'),
+                static function (RequestInterface $request): ResponseException {
+                    return new ResponseException(
+                        'response failed',
+                        $request,
+                        new Response(200)
+                    );
+                },
+            ]);
+            $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+            try {
+                $client->get('http://example.com', [
+                    'auth' => ['a', 'b', 'digest'],
+                    'sink' => $sink,
+                ]);
+
+                self::fail('Expected ResponseException.');
+            } catch (ResponseException $e) {
+                self::assertSame('response failed', $e->getMessage());
+                self::assertSame('earlier', \file_get_contents($sink));
+            }
+        } finally {
+            if (\file_exists($sink)) {
+                \unlink($sink);
+            }
+        }
+    }
+
+    public function testDigestSinkFailureDoesNotReplaceResponseExceptionWithoutBody(): void
+    {
+        $sink = \sys_get_temp_dir().'/guzzle-auth-missing-'.\bin2hex(\random_bytes(4)).'/error.txt';
+        $mock = new MockHandler([
+            static function (RequestInterface $request): ResponseTimeoutException {
+                return new ResponseTimeoutException(
+                    'response timed out',
+                    $request,
+                    new Response(200)
+                );
+            },
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => $sink,
+            ]);
+
+            self::fail('Expected ResponseTimeoutException.');
+        } catch (ResponseTimeoutException $e) {
+            self::assertSame('response timed out', $e->getMessage());
+        }
+    }
+
+    public function testDigestUnreadableBodyDoesNotReplaceResponseException(): void
+    {
+        $body = Psr7\Utils::streamFor('partial');
+        $body->close();
+        $mock = new MockHandler([
+            static function (RequestInterface $request) use ($body): ResponseTimeoutException {
+                return new ResponseTimeoutException(
+                    'response timed out',
+                    $request,
+                    new Response(200, [], $body)
+                );
+            },
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => Psr7\Utils::streamFor(''),
+            ]);
+
+            self::fail('Expected ResponseTimeoutException.');
+        } catch (ResponseTimeoutException $e) {
+            self::assertSame('response timed out', $e->getMessage());
+        }
+    }
+
+    public function testDigestBodySizeErrorPropagates(): void
+    {
+        $previous = new \Error('size bug');
+        $body = Psr7\FnStream::decorate(Psr7\Utils::streamFor('partial'), [
+            'getSize' => static function () use ($previous): ?int {
+                throw $previous;
+            },
+        ]);
+        $mock = new MockHandler([
+            static function (RequestInterface $request) use ($body): ResponseTimeoutException {
+                return new ResponseTimeoutException(
+                    'response timed out',
+                    $request,
+                    new Response(200, [], $body)
+                );
+            },
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => Psr7\Utils::streamFor(''),
+            ]);
+
+            self::fail('Expected Error.');
+        } catch (\Error $e) {
+            self::assertSame($previous, $e);
         }
     }
 
@@ -2177,6 +2320,273 @@ class AuthMiddlewareTest extends TestCase
 
         self::assertTrue($mock->getLastRequest()->hasHeader('Authorization'));
         self::assertSame([], $deprecations);
+    }
+
+    /**
+     * @dataProvider digestSinkCancellationProvider
+     */
+    public function testDigestSinkCancellationPropagates(callable $buildScenario): void
+    {
+        $cancellation = new CanceledException('digest canceled');
+        [$responses, $sink, $expected] = $buildScenario($cancellation);
+
+        $mock = new MockHandler($responses);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => $sink,
+            ]);
+
+            self::fail('Expected CanceledException.');
+        } catch (CanceledException $e) {
+            if ($expected !== null) {
+                self::assertSame($expected, $e);
+            } else {
+                self::assertInstanceOf(CanceledException::class, $e);
+            }
+        }
+    }
+
+    public static function digestSinkCancellationProvider(): iterable
+    {
+        $challenge = new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"']);
+
+        yield '401->200 resource sink' => [static function () use ($challenge): array {
+            return [[$challenge, new Response(200, [], 'ok')], CancelingStreamWrapper::open(), null];
+        }];
+
+        yield '401->200 stock stream sink' => [static function () use ($challenge): array {
+            return [[$challenge, new Response(200, [], 'ok')], Psr7\Utils::streamFor(CancelingStreamWrapper::open()), null];
+        }];
+
+        yield '401->200 custom sink' => [static function (CanceledException $cancellation) use ($challenge): array {
+            $sink = Psr7\FnStream::decorate(Psr7\Utils::streamFor(), [
+                'write' => static function (string $data) use ($cancellation): int {
+                    throw $cancellation;
+                },
+            ]);
+
+            return [[$challenge, new Response(200, [], 'ok')], $sink, $cancellation];
+        }];
+
+        yield '401->200 custom source' => [static function (CanceledException $cancellation) use ($challenge): array {
+            $source = Psr7\FnStream::decorate(Psr7\Utils::streamFor('ok'), [
+                'read' => static function (int $length) use ($cancellation): string {
+                    throw $cancellation;
+                },
+            ]);
+
+            return [[$challenge, new Response(200, [], $source)], Psr7\Utils::streamFor(), $cancellation];
+        }];
+
+        yield '401->200 stock source' => [static function () use ($challenge): array {
+            return [[$challenge, new Response(200, [], Psr7\Utils::streamFor(CancelingStreamWrapper::open()))], Psr7\Utils::streamFor(), null];
+        }];
+
+        yield 'rejected response resource sink' => [static function (): array {
+            return [[static function (RequestInterface $request): ResponseException {
+                return new ResponseException('response failed', $request, new Response(500, [], 'failed'));
+            }], CancelingStreamWrapper::open(), null];
+        }];
+    }
+
+    public function testDigestRejectedResponseSizeCheckCancellationLeavesSinkUntouched(): void
+    {
+        $cancellation = new CanceledException('size check canceled');
+        $writes = 0;
+        $sink = Psr7\FnStream::decorate(Psr7\Utils::streamFor(), [
+            'write' => static function (string $data) use (&$writes): int {
+                ++$writes;
+
+                return \strlen($data);
+            },
+        ]);
+        $body = Psr7\FnStream::decorate(Psr7\Utils::streamFor('failed'), [
+            'getSize' => static function () use ($cancellation): ?int {
+                throw $cancellation;
+            },
+        ]);
+        $mock = new MockHandler([
+            static function (RequestInterface $request) use ($body): ResponseException {
+                return new ResponseException('response failed', $request, new Response(500, [], $body));
+            },
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => $sink,
+            ]);
+
+            self::fail('Expected CanceledException.');
+        } catch (CanceledException $e) {
+            self::assertSame($cancellation, $e);
+            self::assertSame(0, $writes);
+        }
+    }
+
+    /**
+     * @dataProvider digestWrappedCancellationProvider
+     */
+    public function testDigestSinkRestoreKeepsApplicationWrappedCancellation(callable $buildScenario): void
+    {
+        $failure = new \RuntimeException('Application failure', 0, new CanceledException());
+        [$response, $sink, $cleanup] = $buildScenario($failure);
+
+        $mock = new MockHandler([
+            new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"']),
+            $response,
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+
+        try {
+            $client->get('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'sink' => $sink,
+            ]);
+
+            self::fail('Expected ResponseException.');
+        } catch (ResponseException $e) {
+            self::assertSame($failure, $e->getPrevious());
+        } finally {
+            $cleanup();
+        }
+    }
+
+    public static function digestWrappedCancellationProvider(): iterable
+    {
+        yield 'custom sink with stock source' => [static function (\RuntimeException $failure): array {
+            $sink = Psr7\FnStream::decorate(Psr7\Utils::streamFor(), [
+                'write' => static function (string $data) use ($failure): int {
+                    throw $failure;
+                },
+            ]);
+
+            return [new Response(200, [], 'ok'), $sink, static function (): void {}];
+        }];
+
+        yield 'custom source with stock resource sink' => [static function (\RuntimeException $failure): array {
+            $resource = Psr7\Utils::tryFopen('php://temp', 'w+');
+            $source = Psr7\FnStream::decorate(Psr7\Utils::streamFor('ok'), [
+                'read' => static function (int $length) use ($failure): string {
+                    throw $failure;
+                },
+            ]);
+
+            return [new Response(200, [], $source), $resource, static function () use ($resource): void {
+                if (\is_resource($resource)) {
+                    \fclose($resource);
+                }
+            }];
+        }];
+    }
+
+    public function testDigestRequestBodyCancellationPropagatesWithoutSending(): void
+    {
+        $cancellation = new CanceledException('body canceled');
+        $body = Psr7\FnStream::decorate(Psr7\Utils::streamFor('payload'), [
+            'getSize' => static function () use ($cancellation): ?int {
+                throw $cancellation;
+            },
+        ]);
+
+        // Probe request path (reuse disabled): getSize() cancellation prevents sending the probe.
+        $mock = new MockHandler([new Response(200)]);
+        $probeStack = new HandlerStack($mock);
+        $probeStack->push(static function (callable $handler): AuthMiddleware {
+            return new AuthMiddleware($handler, null, false);
+        }, 'auth');
+        $client = new Client(['handler' => $probeStack]);
+        try {
+            $client->post('http://example.com', [
+                'auth' => ['a', 'b', 'digest'],
+                'body' => $body,
+            ]);
+            self::fail('Expected CanceledException on probe.');
+        } catch (CanceledException $e) {
+            self::assertSame($cancellation, $e);
+            self::assertSame(1, $mock->count());
+        }
+
+        // Preemptive Digest path: one-shot getSize() cancellation aborts before falling through to probe.
+        $preemptiveThrew = false;
+        $preemptiveBody = Psr7\FnStream::decorate(Psr7\Utils::streamFor(''), [
+            'getSize' => static function () use (&$preemptiveThrew, $cancellation): ?int {
+                if (!$preemptiveThrew) {
+                    $preemptiveThrew = true;
+
+                    throw $cancellation;
+                }
+
+                return 0;
+            },
+        ]);
+        $mock = new MockHandler([new Response(200)]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+        try {
+            $client->post('http://example.com/resource', [
+                'auth' => ['a', 'b', 'digest'],
+                'body' => $preemptiveBody,
+            ]);
+            self::fail('Expected CanceledException on preemptive check.');
+        } catch (CanceledException $e) {
+            self::assertSame($cancellation, $e);
+            self::assertSame(1, $mock->count());
+        }
+
+        // Retry rewind path (body not withheld): getSize() cancellation after 401 aborts before retry.
+        $challenge = new Response(401, ['WWW-Authenticate' => 'Digest realm="test", nonce="abc", qop="auth"']);
+        $throwOnRetrySize = false;
+        $retrySizeBody = Psr7\FnStream::decorate(Psr7\Utils::streamFor(''), [
+            'getSize' => static function () use (&$throwOnRetrySize, $cancellation): ?int {
+                if ($throwOnRetrySize) {
+                    throw $cancellation;
+                }
+
+                return 0;
+            },
+        ]);
+        $mock = new MockHandler([
+            static function () use ($challenge, &$throwOnRetrySize): Response {
+                $throwOnRetrySize = true;
+
+                return $challenge;
+            },
+            new Response(200),
+        ]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+        try {
+            $client->post('http://example.com/retry-size', [
+                'auth' => ['a', 'b', 'digest'],
+                'body' => $retrySizeBody,
+            ]);
+            self::fail('Expected CanceledException on retry getSize.');
+        } catch (CanceledException $e) {
+            self::assertSame($cancellation, $e);
+            self::assertSame(1, $mock->count());
+        }
+
+        // Retry rewind path: 401 challenge, body rewind cancellation aborts before retry.
+        $rewindBody = Psr7\FnStream::decorate(Psr7\Utils::streamFor('payload'), [
+            'rewind' => static function () use ($cancellation): void {
+                throw $cancellation;
+            },
+        ]);
+        $mock = new MockHandler([$challenge, new Response(200)]);
+        $client = new Client(['handler' => self::handlerWithAuth($mock)]);
+        try {
+            $client->post('http://example.com/retry', [
+                'auth' => ['a', 'b', 'digest'],
+                'body' => $rewindBody,
+            ]);
+            self::fail('Expected CanceledException on rewind.');
+        } catch (CanceledException $e) {
+            self::assertSame($cancellation, $e);
+            self::assertSame(1, $mock->count());
+        }
     }
 
     /**
