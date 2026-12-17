@@ -61,7 +61,8 @@ Guzzle client, including clients that SDKs create. This fork adds:
   requests would open new connections. `CurlMultiHandler` keeps its default of
   50. See [Idle cURL Handles](docs/handlers.md#idle-curl-handles).
 - **Fixes not in upstream.** Setting a cookie the jar already holds also removes
-  stored cookies that were changed into duplicates of it. Response header
+  stored cookies that were changed into duplicates of it. `Pool::batch()` keeps
+  results in request order even when the keys sort differently. Response header
   parsing, request URI building and IDN conversion keep their header and URI
   arguments out of exception traces, as these can carry credentials.
 
