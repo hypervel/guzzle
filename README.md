@@ -64,9 +64,12 @@ Guzzle client, including clients that SDKs create. This fork adds:
   stored cookies that were changed into duplicates of it. `Pool::batch()` keeps
   results in request order even when the keys sort differently. The cURL multi
   handler starts ready requests before sleeping for delayed requests, so a
-  response can cancel a delayed request before it is sent. Response header
-  parsing, request URI building and IDN conversion keep their header and URI
-  arguments out of exception traces, as these can carry credentials.
+  response can cancel a delayed request before it is sent. The stream handler
+  keeps `on_stats` failures local to each transfer so nested requests cannot
+  trigger a second callback or leave an exception on the shared handler.
+  Response header parsing, request URI building and IDN conversion keep their
+  header and URI arguments out of exception traces, as these can carry
+  credentials.
 
 > [!IMPORTANT]
 > This fork keeps upstream's public API. Once installed, it replaces

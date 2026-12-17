@@ -48,6 +48,7 @@ use Psr\Http\Client\RequestExceptionInterface;
 use Psr\Http\Message\MessageInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamFactoryInterface;
 use Psr\Http\Message\StreamInterface;
 use Swoole\Coroutine;
 use Swoole\Coroutine\CanceledException;
@@ -5451,6 +5452,67 @@ class StreamHandlerTest extends TestCase
             self::assertSame($previous, $e);
             self::assertSame(1, $called);
         }
+    }
+
+    public function testSharedHandlerReleasesStatsExceptions(): void
+    {
+        $this->queueRes();
+        $handler = new StreamHandler();
+        $failure = new \InvalidArgumentException('stats failed');
+        $reference = \WeakReference::create($failure);
+
+        try {
+            $handler(new Request('GET', Server::$url), [
+                'on_stats' => static function () use ($failure): void {
+                    throw $failure;
+                },
+            ]);
+            self::fail('Expected the stats exception.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame($failure, $e);
+        }
+
+        unset($failure, $e);
+        self::assertNull($reference->get());
+    }
+
+    public function testNestedRequestDuringStreamCleanupPreservesStatsFailure(): void
+    {
+        Server::flush();
+        Server::enqueue([new Response(), new Response()]);
+        $handler = new StreamHandler();
+        $request = new Request('GET', Server::$url);
+        $nested = null;
+        $factory = $this->createMock(StreamFactoryInterface::class);
+        $factory->method('createStreamFromResource')->willReturnCallback(static function ($resource) use ($handler, $request, &$nested): StreamInterface {
+            $stream = Psr7\Utils::streamFor($resource);
+
+            return FnStream::decorate($stream, [
+                'close' => static function () use ($stream, $handler, $request, &$nested): void {
+                    $stream->close();
+                    $nested = $handler($request, [])->wait();
+                },
+            ]);
+        });
+        $failure = new \RuntimeException('stats failed');
+        $calls = 0;
+
+        try {
+            $handler($request, [
+                'stream' => true,
+                'stream_factory' => $factory,
+                'on_stats' => static function () use (&$calls, $failure): void {
+                    ++$calls;
+                    throw $failure;
+                },
+            ]);
+            self::fail('Expected the stats exception.');
+        } catch (\RuntimeException $e) {
+            self::assertSame($failure, $e);
+        }
+
+        self::assertSame(200, $nested->getStatusCode());
+        self::assertSame(1, $calls);
     }
 
     public function testOnStatsExceptionEscapesWhenOnHeadersFails(): void
