@@ -2,7 +2,7 @@
 
 ## Requirements
 
-1.  PHP 8.4 or newer with the Swoole extension
+1.  PHP 8.5 or newer and Swoole 6.3.2 or a later 6.x release
 2.  To use the PHP stream handler, `allow_url_fopen` must be enabled in your
     system's php.ini.
 3.  To use the cURL handler, you must have cURL >= 7.34.0 compiled with OpenSSL
@@ -66,7 +66,7 @@ what changed between the major versions.
 1.  Guzzle utilizes PSR-1, PSR-2, PSR-4, and PSR-7.
 2.  Guzzle is meant to be lean and fast with very few dependencies. This means
     that not every feature request will be accepted.
-3.  Run static tools under PHP 8.4 with Swoole installed, and tests under the
+3.  Run static tools under PHP 8.5 with Swoole installed, and tests under the
     PHP versions in CI with Swoole. Keep upstream's source style and formatting.
 4.  All pull requests must include unit tests to ensure the change works as
     expected and to prevent regressions.
