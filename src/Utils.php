@@ -337,6 +337,35 @@ final class Utils
     }
 
     /**
+     * Apply the request mapper without changing the destination for which
+     * redirect and credential policies have already been applied.
+     *
+     * @internal
+     */
+    public static function mapRequest(
+        #[\SensitiveParameter]
+        RequestInterface $request,
+        mixed $mapper
+    ): RequestInterface {
+        if (!\is_callable($mapper)) {
+            throw new InvalidArgumentException('map_request must be callable');
+        }
+
+        $mapped = $mapper($request);
+        if (!$mapped instanceof RequestInterface) {
+            throw new InvalidArgumentException('map_request must return a request');
+        }
+
+        $uri = $request->getUri();
+        $mappedUri = $mapped->getUri();
+        if ($mappedUri !== $uri && (string) $mappedUri !== (string) $uri) {
+            throw new InvalidArgumentException('map_request must preserve the request URI');
+        }
+
+        return $mapped;
+    }
+
+    /**
      * Get the default User-Agent string to use with Guzzle.
      *
      * @deprecated Utils::defaultUserAgent() will be removed in

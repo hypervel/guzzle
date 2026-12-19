@@ -2355,6 +2355,11 @@ class ClientTest extends TestCase
             'Passing string to request option "http_errors" is invalid; expected bool.',
         ];
 
+        yield 'map_request' => [
+            ['map_request' => 'not a callable'],
+            'Passing string to request option "map_request" is invalid; expected callable.',
+        ];
+
         yield 'multiplex' => [
             ['multiplex' => true],
             'The "multiplex" option must be null or a GuzzleHttp\\Multiplexing::* constant; received bool.',
@@ -3796,6 +3801,70 @@ class ClientTest extends TestCase
         self::assertTrue($options[RequestOptions::SYNCHRONOUS]);
         self::assertSame('client', $mock->getLastRequest()->getHeaderLine('X-Default'));
         self::assertSame('{"a":1}', (string) $mock->getLastRequest()->getBody());
+    }
+
+    public function testMapsPreparedRequestsAfterOptionsAndOnEachFollowedRedirect(): void
+    {
+        $mock = new MockHandler([
+            new Response(302, ['Location' => 'https://second.test/next']),
+            new Response(),
+        ]);
+        $calls = [];
+        $client = new Client(['handler' => HandlerStack::create($mock)]);
+
+        $client->post('https://first.test/', [
+            'headers' => ['Authorization' => 'Bearer example', 'X-Client' => 'original'],
+            'allow_redirects' => [
+                'on_redirect' => static function (RequestInterface $request) use (&$calls): void {
+                    $calls[] = $request->getHeaderLine('X-Client');
+                },
+            ],
+            'map_request' => static function (RequestInterface $request) use (&$calls): RequestInterface {
+                $calls[] = [$request->getMethod(), $request->getHeaderLine('X-Client'), $request->hasHeader('Authorization')];
+
+                return $request->withUri(new Uri((string) $request->getUri()))
+                    ->withHeader('X-Client', $request->getUri()->getHost());
+            },
+        ]);
+
+        self::assertSame([['POST', 'original', true], 'first.test', ['GET', 'first.test', false]], $calls);
+        self::assertSame('second.test', $mock->getLastRequest()->getHeaderLine('X-Client'));
+    }
+
+    /**
+     * @dataProvider requestMappingFailureProvider
+     */
+    public function testRequestMappingFailuresRejectThePromise(bool $redirect, callable $mapper, \Throwable $expected): void
+    {
+        $mock = new MockHandler($redirect ? [new Response(302, ['Location' => '/next'])] : []);
+        $client = new Client(['handler' => HandlerStack::create($mock)]);
+        $promise = $client->sendAsync(new Request('GET', 'https://example.test/start'), [
+            'map_request' => static function (RequestInterface $request) use ($redirect, $mapper) {
+                return $redirect && $request->getUri()->getPath() === '/start' ? $request : $mapper($request);
+            },
+        ]);
+
+        try {
+            $promise->wait();
+            self::fail('Expected the request mapper to fail.');
+        } catch (\Exception $exception) {
+            if ($expected instanceof InvalidArgumentException) {
+                self::assertInstanceOf(InvalidArgumentException::class, $exception);
+                self::assertSame($expected->getMessage(), $exception->getMessage());
+            } else {
+                self::assertSame($expected, $exception);
+            }
+        }
+    }
+
+    public static function requestMappingFailureProvider(): iterable
+    {
+        foreach (['initial' => false, 'redirect' => true] as $hop => $redirect) {
+            $failure = new \DomainException('Mapping failed');
+            yield $hop.' callback' => [$redirect, static fn () => throw $failure, $failure];
+            yield $hop.' result' => [$redirect, static fn () => new Response(), new InvalidArgumentException('map_request must return a request')];
+            yield $hop.' URI' => [$redirect, static fn (RequestInterface $request) => $request->withUri(new Uri('http://other.test/')), new InvalidArgumentException('map_request must preserve the request URI')];
+        }
     }
 
     public function testGlobalMiddlewareSeesRequestOptionFailuresThrownByTheClient(): void
