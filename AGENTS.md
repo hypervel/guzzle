@@ -164,6 +164,8 @@ sections of the README and `UPGRADING.md` describe the fork; the rest of
 - Never fetch or push upstream tags: keep `remote.upstream.tagOpt` set to
   `--no-tags`, and push only the fork's branches and tags.
 - Tag a release after every merge or direct commit that changes installed code.
+  If any included changes are pending owner approval, defer tagging and release
+  until those decisions are resolved.
   If it includes a new upstream release, tag `<that release>.1` (for example
   `8.2.1.1`); otherwise increase the last number (for example `8.2.0.1` to
   `8.2.0.2`). List the included upstream pull requests in the GitHub release.
