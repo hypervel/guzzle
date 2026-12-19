@@ -51,6 +51,10 @@ Guzzle client, including clients that SDKs create. This fork adds:
   `Client::removeGlobalMiddleware()` manage named middleware that wraps the
   transfers of every client in the process. See
   [Global Middleware](docs/middleware.md#global-middleware).
+- **Per-request mapping.** Use
+  [`map_request`](docs/request-options.md#map_request) to set headers after the
+  client applies request options and reconsider them for each redirect without
+  changing a shared handler stack.
 - **Request preparation.** The client adds missing default headers without
   rebuilding existing headers. The body middleware does the same unless it needs
   to restore a missing `Host` header from the URI. Logs may show distinct header
@@ -90,7 +94,7 @@ composer require hypervel/guzzle
 
 ## Version Guidance
 
-This fork requires PHP 8.4 or newer and Swoole 6.3.1 or a later 6.x release.
+This fork requires PHP 8.5 or newer and Swoole 6.3.2 or a later 6.x release.
 [composer.json](composer.json) lists the exact requirements. Each fork version
 is the upstream release it is based on plus a fork release number. For example,
 `8.2.0.1` is the first fork release based on upstream `8.2.0`.

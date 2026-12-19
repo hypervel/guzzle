@@ -13,10 +13,15 @@ fork.
 
 #### PHP Version and Dependencies
 
-This fork requires PHP 8.4 or newer and Swoole 6.3.1 or a later 6.x release.
+This fork requires PHP 8.5 or newer and Swoole 6.3.2 or a later 6.x release.
 It requires `hypervel/guzzle-promises`, Hypervel's fork of
 `guzzlehttp/promises`, in place of `guzzlehttp/promises`; also read its
-[upgrade guide](https://github.com/hypervel/guzzle-promises/blob/3.2.0.3/UPGRADING.md).
+[upgrade guide](https://github.com/hypervel/guzzle-promises/blob/3.2.0.4/UPGRADING.md).
+
+#### Request Mapping
+
+The fork reserves [map_request](docs/request-options.md#map_request) for a
+callback that maps prepared requests. Rename any custom option using this key.
 
 #### Multi Handler Ownership
 
@@ -47,7 +52,7 @@ Promise callbacks settle promises in the coroutine that drains the task queue,
 so coroutine applications must pass `GuzzleHttp\Promise\Utils::queue()` a task
 queue that keeps a separate queue for each coroutine. Hypervel installs one when
 it boots. See
-[Task Queue](https://github.com/hypervel/guzzle-promises/blob/3.2.0.3/docs/promise-api.md#task-queue).
+[Task Queue](https://github.com/hypervel/guzzle-promises/blob/3.2.0.4/docs/promise-api.md#task-queue).
 
 #### Idle cURL Handles
 
