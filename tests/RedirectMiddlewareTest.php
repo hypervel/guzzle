@@ -72,6 +72,19 @@ class RedirectMiddlewareTest extends TestCase
         self::assertSame('http://test.com', (string) $mock->getLastRequest()->getUri());
     }
 
+    public function testStandaloneRedirectRejectsInvalidRequestMapper(): void
+    {
+        $handler = new RedirectMiddleware(new MockHandler([new Response(302, ['Location' => '/next'])]));
+        $promise = $handler(new Request('GET', 'https://example.test'), [
+            'allow_redirects' => true,
+            'map_request' => false,
+        ]);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('map_request must be callable');
+        $promise->wait();
+    }
+
     public function testRedirectRejectsInvalidIdnConversionOption(): void
     {
         $mock = new MockHandler([

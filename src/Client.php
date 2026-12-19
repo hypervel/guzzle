@@ -134,6 +134,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -298,6 +299,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -397,6 +399,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -514,6 +517,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -650,6 +654,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -1112,6 +1117,7 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
         }
 
         self::assertIfPresentAndNotBool($options, 'http_errors');
+        self::assertIfPresentAndNotCallable($options, 'map_request');
 
         if (isset($options['multipart'])) {
             self::assertMultipartOptionTypes($options['multipart']);
@@ -1672,6 +1678,11 @@ class Client implements ClientInterface, \Psr\Http\Client\ClientInterface
         $handler = $this->config['handler'];
 
         try {
+            // Global middleware runs before options such as headers take effect.
+            if (isset($options['map_request'])) {
+                $request = Utils::mapRequest($request, $options['map_request']);
+            }
+
             self::assertRequestProtocolVersion($request);
 
             /** @var PromiseInterface<ResponseInterface, mixed> */

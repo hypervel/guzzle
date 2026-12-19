@@ -66,6 +66,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -157,6 +158,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -254,6 +256,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -351,6 +354,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -448,6 +452,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -545,6 +550,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -642,6 +648,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -740,6 +747,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -831,6 +839,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -928,6 +937,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -1025,6 +1035,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -1122,6 +1133,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -1219,6 +1231,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,
@@ -1316,6 +1329,7 @@ trait ClientTrait
      *     http_errors?: bool,
      *     idn_conversion?: bool|int|null,
      *     json?: mixed,
+     *     map_request?: callable(RequestInterface): RequestInterface,
      *     multipart?: array<array-key, array{
      *         name: string|int,
      *         contents: mixed,

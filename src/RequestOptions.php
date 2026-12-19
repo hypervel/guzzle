@@ -248,6 +248,15 @@ final class RequestOptions
     public const JSON = 'json';
 
     /**
+     * map_request: (callable(RequestInterface): RequestInterface) Maps the
+     * request after the client applies request options and again after
+     * on_redirect for each redirect Guzzle follows. The mapper must return a
+     * request with the same URI. If it throws, the request promise is rejected
+     * with the original exception.
+     */
+    public const MAP_REQUEST = 'map_request';
+
+    /**
      * multipart: (array) Array of part arrays, each containing a required
      * "name" key mapping to the string or integer form field name, a required
      * "contents" key mapping to any non-array value accepted by PSR-7

@@ -134,6 +134,11 @@ class RedirectMiddleware
             );
         }
 
+        // Redirects bypass Client::transfer(), so map each new destination here.
+        if (isset($options['map_request'])) {
+            $nextRequest = Utils::mapRequest($nextRequest, $options['map_request']);
+        }
+
         // The caller's delay applies once, before the initial request, not
         // before each followed redirect.
         unset($options['delay']);

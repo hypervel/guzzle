@@ -1132,6 +1132,35 @@ $response = $client->request('PUT', '/put', ['json' => ['foo' => 'bar']]);
 >
 > This option cannot be used with `body`, `form_params`, or `multipart`
 
+## map_request
+
+Summary
+Maps the request after the client applies request options and again after
+`on_redirect` for each redirect Guzzle follows. The mapper must return a request
+with the same URI. If it throws, the request promise is rejected with the
+original exception.
+
+Types
+`callable(RequestInterface): RequestInterface`
+
+Constant
+`GuzzleHttp\RequestOptions::MAP_REQUEST`
+
+Use this option in the Hypervel fork to adjust headers for each destination.
+Redirects inherit headers from the previous request, so remove any you no
+longer want to send.
+
+```php
+use Psr\Http\Message\RequestInterface;
+
+$client->get('https://api.example.org/items', [
+    'map_request' => static fn (RequestInterface $request): RequestInterface =>
+        $request->getUri()->getHost() === 'api.example.org'
+            ? $request->withHeader('X-Client', 'catalog')
+            : $request->withoutHeader('X-Client'),
+]);
+```
+
 ## multipart
 
 Summary

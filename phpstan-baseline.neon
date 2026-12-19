@@ -43,25 +43,31 @@ parameters:
 			path: src/Env.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80000 is always false\.$#'
+			message: '#^Call to deprecated function curl_close\(\)\.$#'
+			identifier: function.deprecated
+			count: 2
+			path: src/Handler/CurlFactory.php
+
+		-
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80000 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 3
 			path: src/Handler/CurlFactory.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80117 is always false\.$#'
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80117 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlFactory.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80204 is always false\.$#'
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80204 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlFactory.php
 
 		-
-			message: '#^Comparison operation "\>\=" between int\<80400, 80599\> and 80200 is always true\.$#'
+			message: '#^Comparison operation "\>\=" between int\<80500, 80599\> and 80200 is always true\.$#'
 			identifier: greaterOrEqual.alwaysTrue
 			count: 1
 			path: src/Handler/CurlFactory.php
@@ -127,31 +133,37 @@ parameters:
 			path: src/Handler/CurlHandler.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80000 is always false\.$#'
+			message: '#^Call to deprecated function curl_close\(\)\.$#'
+			identifier: function.deprecated
+			count: 1
+			path: src/Handler/CurlMultiHandler.php
+
+		-
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80000 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80226 is always false\.$#'
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80226 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80314 is always false\.$#'
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80314 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80600 is always true\.$#'
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80600 is always true\.$#'
 			identifier: smaller.alwaysTrue
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
 
 		-
-			message: '#^Comparison operation "\>\=" between int\<80400, 80599\> and 80300 is always true\.$#'
+			message: '#^Comparison operation "\>\=" between int\<80500, 80599\> and 80300 is always true\.$#'
 			identifier: greaterOrEqual.alwaysTrue
 			count: 1
 			path: src/Handler/CurlMultiHandler.php
@@ -235,7 +247,13 @@ parameters:
 			path: src/Handler/CurlMultiHandler.php
 
 		-
-			message: '#^Comparison operation "\<" between int\<80400, 80599\> and 80000 is always false\.$#'
+			message: '#^Call to deprecated function curl_share_close\(\)\.$#'
+			identifier: function.deprecated
+			count: 1
+			path: src/Handler/CurlShareHandleState.php
+
+		-
+			message: '#^Comparison operation "\<" between int\<80500, 80599\> and 80000 is always false\.$#'
 			identifier: smaller.alwaysFalse
 			count: 1
 			path: src/Handler/CurlShareHandleState.php
@@ -289,7 +307,7 @@ parameters:
 			path: src/Handler/StreamHandler.php
 
 		-
-			message: '#^Comparison operation "\>\=" between int\<80400, 80599\> and 80600 is always false\.$#'
+			message: '#^Comparison operation "\>\=" between int\<80500, 80599\> and 80600 is always false\.$#'
 			identifier: greaterOrEqual.alwaysFalse
 			count: 1
 			path: src/Handler/StreamHandler.php
@@ -313,7 +331,7 @@ parameters:
 			path: src/Handler/StreamHandler.php
 
 		-
-			message: '#^Comparison operation "\>\=" between int\<80400, 80599\> and 80600 is always false\.$#'
+			message: '#^Comparison operation "\>\=" between int\<80500, 80599\> and 80600 is always false\.$#'
 			identifier: greaterOrEqual.alwaysFalse
 			count: 1
 			path: src/Handler/StreamTlsSessionCache.php
@@ -359,6 +377,12 @@ parameters:
 			identifier: booleanOr.alwaysFalse
 			count: 2
 			path: src/HandlerStack.php
+
+		-
+			message: '#^Parameter \#1 \$codepoint of function chr expects int\<0, 255\>, int given\.$#'
+			identifier: argument.type
+			count: 2
+			path: src/HostIdentity.php
 
 		-
 			message: '#^Instanceof between ArrayAccess\<int, array\<string, mixed\>\> and ArrayAccess will always evaluate to true\.$#'
